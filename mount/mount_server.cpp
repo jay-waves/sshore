@@ -70,8 +70,7 @@ public:
     }
 
     bool announce(str_view point) {
-        if (!channel || announced || point.empty() || point.size() > max_root ||
-            point.contains('\0') || point.find_first_of("\r\n") != point.npos)
+        if (!channel || announced || !valid_mount_root(point))
             return false;
         std::cout << "ready " << point << std::endl;
         announced = true;
@@ -97,9 +96,8 @@ public:
     }
 
     task<void> write(str_view data) {
-        auto [error] = co_await writer.lock();
+        auto [error, lock] = co_await writer.scoped_lock();
         if (error) throw std::system_error(error);
-        capy::async_mutex::lock_guard lock(&writer);
         if (write_failed) throw std::ios_base::failure("Mount output closed");
         // Never append another frame after a partial write, even during cancellation.
         write_failed = true;
@@ -113,7 +111,7 @@ public:
     }
 };
 
-[[noreturn]] void malformed(const char *) { throw failure{sfs::code::malformed}; }
+[[noreturn]] void malformed(const char *) { throw failure{code::malformed}; }
 using input = sfs::reader<malformed>;
 
 void validate(const sfs::msg::setattr &change) {
@@ -125,10 +123,15 @@ void validate(const sfs::msg::setattr &change) {
         ((options & update::shrink_only) && (flags != sfs::attr_size || protection)) ||
         protection == (update::protect | update::unprotect) ||
         (protection && (flags & sfs::attr_mode)))
-        throw failure{sfs::code::malformed};
-    if (flags & ~sfs::snapshot_fields) throw failure{sfs::code::unsupported};
-    if (change.size > INT64_MAX) throw failure{sfs::code::failure};
+        throw failure{code::malformed};
+    require(!(flags & ~sfs::snapshot_fields), code::unsupported);
+    require(change.size <= INT64_MAX, code::failure);
 }
+
+struct lookup_result {
+    opt<str> name;
+    opt<fio::metadata> attributes;
+};
 
 struct reply {
     str data;
@@ -138,15 +141,23 @@ struct reply {
         sfs::start_frame(data, u8(type));
     }
     u8 type() const { return u8(data[sfs::prefix_size]); }
-    void set_count(u32 count) { store_uint(data.data() + body, count); }
     void add(const auto &value) { sfs::encode(data, value); }
-    void attributes(u64 size, u32 mode, u32 atime, u32 mtime) {
-        add(sfs::snapshot_fields);
-        add(sfs::metadata{size, mode, atime, mtime});
-    }
     void attributes(const fio::metadata &st) {
-        attributes(st.size, st.mode, st.atime, st.mtime);
+        add(sfs::snapshot_fields);
+        add(st);
     }
+    explicit reply(const lookup_result &result)
+        : reply(result.name ? sfs::result::name : sfs::result::attrs) {
+        if (result.name) add(*result.name);
+        if (result.attributes) attributes(*result.attributes);
+    }
+    explicit reply(const fio::metadata &info) : reply(sfs::result::extended) { attributes(info); }
+    explicit reply(const str &path) : reply(sfs::result::extended) { add(path); }
+    explicit reply(bool match) : reply(sfs::result::extended) { add(u8(match)); }
+    explicit reply(const arr<u64, 11> &space) : reply(sfs::result::extended) {
+        for (auto value : space) add(value);
+    }
+
     void compress() {
         thread_local str encoded;
         constexpr auto payload = body + sizeof(u32);
@@ -166,14 +177,13 @@ struct reply {
     }
 };
 
-reply status(u32 code = sfs::code::ok) {
+reply status(u32 value = code::ok) {
     reply out(sfs::result::status);
-    out.add(code);
+    out.add(value);
     return out;
 }
 
 constexpr u32 max_handles = 1024;
-constexpr u32 max_packet = sfs::max_frame;
 struct directory {
     fio::dir handle;
     directory_cursor cursor;
@@ -183,35 +193,29 @@ struct directory {
 
     reply page() {
         reply out(sfs::result::page);
-        constexpr auto limit = transfer_block;
         out.add(u32{});
         u32 count{};
-        while (out.data.size() < limit) {
+        while (out.data.size() < transfer_block) {
             auto entry = cursor.next();
             if (!entry) {
                 out.data[sfs::prefix_size] = char(sfs::result::last);
                 break;
             }
             out.add(entry->name);
-            out.attributes(entry->size, entry->mode, entry->atime, entry->mtime);
+            out.attributes({entry->size, entry->mode, entry->atime, entry->mtime});
             ++count;
         }
-        out.set_count(count);
+        store_uint(out.data.data() + reply::body, count);
         return out;
     }
 };
 
 task<void> register_mount(export_link &);
 
-struct lookup_result {
-    opt<str> name;
-    opt<fio::metadata> attributes;
-};
-
 struct filesystem_service {
-    bool read_only;
+    bool read_only{true};
     fs::path cwd;
-    bool exclude_tree;
+    bool exclude_tree{};
     bool leases{};
     u64 revision{1};
 
@@ -228,7 +232,7 @@ struct filesystem_service {
 
     std::map<str, selected_root> scopes;
 
-    filesystem_service() : read_only(true), exclude_tree(false) {}
+    filesystem_service() = default;
 
     filesystem_service(fio::dir root, bool ro, fs::path initial, bool exclude)
         : read_only(ro), cwd(std::move(initial)), exclude_tree(exclude) {
@@ -238,13 +242,13 @@ struct filesystem_service {
     // Only local and reverse exports bind a single directory at /.
     bool fixed() const { return scopes.begin()->first.empty(); }
 
-    static str visible_root(const selected_root &root) {
-        auto name = root.name;
+    void grant(str key, selected_root root) {
+        auto &name = root.name;
         if (str_view(root.platform) == "windows" && name.size() >= 3 && name[2] == ':') {
             name[1] = char(name[1] | 32);
             name.erase(2, 1);
         }
-        return name;
+        scopes.emplace(std::move(key), std::move(root));
     }
 
     selected_root *scope_for(str_view name) {
@@ -261,10 +265,8 @@ struct filesystem_service {
     // A missing path is a directory only if it leads to an active grant.
     opt<std::set<str>> children(str_view name) {
         if (fixed()) return {};
-        if (!valid_export_path(name)) throw failure{sfs::code::denied};
-        if (auto root = scope_for(name)) {
-            if (name != "/" || root->drives.empty()) return {};
-        }
+        require(valid_export_path(name), code::denied);
+        if (auto root = scope_for(name); root && (name != "/" || root->drives.empty())) return {};
         std::set<str> names;
         const str prefix = name == "/" ? "/" : str(name) + "/";
         for (const auto &[key, scope] : scopes) {
@@ -275,7 +277,7 @@ struct filesystem_service {
                 names.emplace(rest.substr(0, rest.find('/')));
             }
         }
-        if (names.empty()) throw failure{sfs::code::missing};
+        require(!names.empty(), code::missing);
         return names;
     }
 
@@ -284,7 +286,7 @@ struct filesystem_service {
             throw std::invalid_argument("Expected a mount grant");
         str key(request.substr(1, 8));
         request.remove_prefix(9);
-        if (request.empty() || (request.front() != 'r' && request.front() != 'w') ||
+        if ((request.front() != 'r' && request.front() != 'w') ||
             !valid_mount_root(request.substr(1)))
             throw std::invalid_argument("Invalid mount root");
         read_only = request.front() == 'r';
@@ -294,8 +296,7 @@ struct filesystem_service {
         if (!valid_resolved_root(login) || !valid_resolved_root(selected.name))
             throw std::runtime_error("Invalid export directory");
         auto description = std::format("\n{}\n{}\n{}", selected.platform, login, selected.name);
-        selected.name = visible_root(selected);
-        scopes.emplace(key, std::move(selected));
+        grant(std::move(key), std::move(selected));
         return description;
     }
 
@@ -305,15 +306,13 @@ struct filesystem_service {
     };
 
     location resolve_path(str_view name) {
-        if (!fixed() && !valid_export_path(name))
-            throw failure{sfs::code::denied};
+        require(fixed() || valid_export_path(name), code::denied);
         auto root = scope_for(name);
-        if (!root) throw failure{sfs::code::missing};
+        require(root, code::missing);
         if (!root->drives.empty()) {
-            if (name.size() < 2 || (name.size() > 2 && name[2] != '/'))
-                throw failure{sfs::code::missing};
+            require(name.size() >= 2 && (name.size() == 2 || name[2] == '/'), code::missing);
             auto it = root->drives.find(name[1]);
-            if (it == root->drives.end()) throw failure{sfs::code::missing};
+            require(it != root->drives.end(), code::missing);
             if (!it->second) it->second.emplace(fio::dir::open(str{it->first, ':', '/'}));
             return {*it->second, relative_path(name.substr(2))};
         }
@@ -322,11 +321,7 @@ struct filesystem_service {
             path = path == "." ? cwd : cwd / path;
         if (exclude_tree) {
             const auto first = *path.begin();
-            if (management_name(first))
-                throw failure{sfs::code::denied};
-            // Reject DOS aliases of hidden root entries.
-            if (management_alias(first))
-                throw failure{sfs::code::denied};
+            require(!management_name(first) && !management_alias(first), code::denied);
         }
         return {root->handle, std::move(path)};
     }
@@ -352,41 +347,27 @@ struct filesystem_service {
         return std::make_shared<fio::read_claim>(key, writing);
     }
 
-    entry &require_handle(u64 key) {
+    entry &file_for(u64 key, u32 permission = 0) {
         auto it = files.find(key);
-        if (it == files.end())
-            throw failure{sfs::code::failure};
+        require(it != files.end(), code::failure);
+        require(!permission || (it->second.access & permission), code::denied);
         return it->second;
     }
 
-    entry &file_for(u64 handle, u32 permission) {
-        auto &item = require_handle(handle);
-        if (!(item.access & permission))
-            throw failure{sfs::code::denied};
-        return item;
-    }
-
-    void check_capacity() const {
-        if (files.size() >= max_handles)
-            throw failure{sfs::code::failure};
-    }
-
-    reply handle(msg::open request) {
+    reply open(msg::open request) {
         auto [flags, mode, name, release] = request;
         const bool prefetch = flags & sfs::prefetch;
         if (prefetch) {
-            if (!(read_only || leases) || flags != (sfs::read | sfs::prefetch))
-                throw failure{sfs::code::malformed};
+            require((read_only || leases) && flags == (sfs::read | sfs::prefetch));
             flags = sfs::read;
         }
         bool writable_on_create = (mode & 0200) != 0;
-        if (release && (!read_only || !files.erase(release))) throw failure{sfs::code::failure};
+        if (release) require(read_only && files.erase(release), code::failure);
         auto [root, path] = resolve_path(name);
         const bool write = flags & sfs::write;
-        if (write && read_only)
-            throw failure{sfs::code::denied};
+        require(!write || !read_only, code::denied);
         const auto create = creation_mode(flags);
-        check_capacity();
+        require(files.size() < max_handles, code::failure);
         auto access = write ? fio::access::write : fio::access::read;
         auto f = fio::open_file(root, path, access, create, writable_on_create);
         auto claim = claim_for(f, write);
@@ -414,21 +395,21 @@ struct filesystem_service {
         return out;
     }
 
-    arr<u64, 11> handle(msg::space request) {
+    arr<u64, 11> space(msg::space request) {
         auto [root, path] = request.path == "/" ? location{scopes.begin()->second.handle, "."}
                                                 : resolve_path(request.path);
         auto target = fio::open_file(root, path, fio::access::inspect);
         return volume_info(target, read_only);
     }
 
-    lookup_result handle(msg::lookup request) {
+    lookup_result lookup(msg::lookup request) {
         const auto op = sfs::lookup(request.mode);
         const auto wire = request.path;
         if (op == sfs::lookup::target) {
-            if (!supports_readlink()) throw failure{sfs::code::unsupported};
+            require(supports_readlink(), code::unsupported);
             auto [root, path] = resolve_path(wire);
             auto target = read_link(root, path);
-            if (!target) throw failure{sfs::code::unsupported};
+            require(target.has_value(), code::unsupported);
             return {std::move(target), {}};
         }
         const bool resolve = op == sfs::lookup::canonical;
@@ -450,82 +431,60 @@ struct filesystem_service {
 
     // Resolve once. Even if a concurrent rename replaces the path, every
     // mutation and the returned snapshot refer to the same opened object.
-    fio::metadata handle(msg::setattr change) {
+    fio::metadata setattr(msg::setattr change) {
         const bool resize = change.flags & sfs::attr_size;
-        auto apply = [&](file &f, bool writable_handle) {
+        auto apply = [&](file &f, bool writable, const auto &claim) {
+            opt<mutation_guard> guard;
+            if (resize) guard.emplace(*this, *claim);
             if ((change.options & update::shrink_only) && change.size >= f.size())
                 change.flags &= ~sfs::attr_size;
-            apply_attributes(f, writable_handle, change.flags, change.options,
+            apply_attributes(f, writable, change.flags, change.options,
                              change.mode & 07777, change.atime, change.mtime, change.size);
             return f.stat();
         };
         if (change.options & update::handle) {
-            auto &item = require_handle(change.handle);
-            const bool writable = item.access & sfs::write;
-            if (resize && !writable)
-                throw failure{sfs::code::denied};
-            if (!resize) return apply(item.f, writable);
-            mutation_guard guard(*this, *item.claim);
-            return apply(item.f, writable);
+            auto &item = file_for(change.handle, resize ? sfs::write : 0);
+            return apply(item.f, item.access & sfs::write, item.claim);
         }
-        auto [root, path] = resolve_path(change.path);
-        if (path.filename().empty() || path.filename() == ".")
-            throw failure{sfs::code::denied};
+        auto [root, path] = writable_path(change.path);
         auto f = fio::open_file(root, path, resize ? fio::access::resize : fio::access::attributes);
-        if (!resize) return apply(f, true);
-        auto claim = claim_for(f, true);
-        mutation_guard guard(*this, *claim);
-        return apply(f, true);
+        return apply(f, true, resize ? claim_for(f, true) : nullptr);
     }
 
-    enum class mutation { mkdir, rename, rmdir, remove };
-    void mutate(mutation op, str_view name, str_view to = {}, bool replace = false) {
-        if (read_only)
-            throw failure{sfs::code::denied};
-        auto operand = [&](str_view wire) {
-            auto [root, path] = resolve_path(wire);
-            if (path.filename().empty() || path.filename() == ".")
-                throw failure{sfs::code::denied};
-            path.make_preferred();
-            return location{root, std::move(path)};
-        };
-        auto [root, path] = operand(name);
-        fs::path dest;
-        if (op == mutation::rename) {
-            auto target = operand(to);
-            if (&target.root != &root)
-                throw failure{sfs::code::denied};
-            dest = std::move(target.path);
-        }
-        if (op == mutation::rename)
-            export_fs::rename(root, path, dest, replace);
-        else if (op == mutation::mkdir)
-            export_fs::mkdir(root, path);
-        else
-            export_fs::remove(root, path, op == mutation::rmdir);
+    location writable_path(str_view name) {
+        require(!read_only, code::denied);
+        auto loc = resolve_path(name);
+        require(loc.path.has_filename() && loc.path.filename() != ".", code::denied);
+        return loc;
     }
 
-    void handle(msg::mkdir request) { mutate(mutation::mkdir, request.path); }
-
-    void handle(msg::remove request) {
-        if (request.directory > 1) throw failure{sfs::code::malformed};
-        mutate(request.directory ? mutation::rmdir : mutation::remove, request.path);
+    void mkdir(msg::mkdir request) {
+        auto [root, path] = writable_path(request.path);
+        export_fs::mkdir(root, path.make_preferred());
     }
 
-    void handle(msg::rename request) {
-        if (request.replace > 1) throw failure{sfs::code::malformed};
-        mutate(mutation::rename, request.from, request.to, request.replace);
+    void remove(msg::remove request) {
+        require(request.directory <= 1);
+        auto [root, path] = writable_path(request.path);
+        export_fs::remove(root, path.make_preferred(), request.directory);
     }
 
-    void handle(msg::close request) {
+    void rename(msg::rename request) {
+        require(request.replace <= 1);
+        auto [root, from] = writable_path(request.from);
+        auto [other, to] = writable_path(request.to);
+        require(&root == &other, code::denied);
+        export_fs::rename(root, from.make_preferred(), to.make_preferred(), request.replace);
+    }
+
+    void close(msg::close request) {
         auto node = files.extract(request.handle);
-        if (node.empty())
-            throw failure{sfs::code::failure};
+        require(!node.empty(), code::failure);
         node.mapped().f.close();
     }
 
-    lookup_result handle(msg::fstat request) {
-        auto &item = require_handle(request.handle);
+    lookup_result fstat(msg::fstat request) {
+        auto &item = file_for(request.handle);
         auto info = item.f.stat();
         std::atomic_ref(item.extent_hint).store(info.size, std::memory_order_relaxed);
         return {{}, info};
@@ -548,7 +507,7 @@ struct filesystem_service {
         if (!received) throw std::system_error(received.error());
         const auto n = *received;
         if (!n && len)
-            return status(sfs::code::eof);
+            return status(code::eof);
         if (leases) out.add(len <= read_limit && item.claim->available() ? revision : 0);
         // A hint can suppress a size query, never assert EOF. Recheck the
         // same handle at the boundary so a later append stays visible.
@@ -562,69 +521,61 @@ struct filesystem_service {
         return out;
     }
 
-    void handle(msg::write request) {
+    void write(msg::write request) {
         auto &item = file_for(request.handle, sfs::write);
         mutation_guard guard(*this, *item.claim);
         item.f.write(request.offset, request.data.bytes, item.access & sfs::append);
     }
 
-    str handle(msg::scope request) {
+    str scope(msg::scope request) {
         auto [token, path] = request;
         str key(token);
-        if (fixed() || key.size() != 8) throw failure{sfs::code::denied};
+        require(!fixed() && key.size() == 8, code::denied);
         if (path.empty()) {
             auto it = scopes.find(key);
-            if (it == scopes.end() || scopes.size() == 1) throw failure{sfs::code::denied};
-            for (auto f = files.begin(); f != files.end();) {
-                if (f->second.scope == &it->second) f = files.erase(f);
-                else ++f;
-            }
+            require(it != scopes.end() && scopes.size() > 1, code::denied);
+            std::erase_if(files, [&](const auto &item) { return item.second.scope == &it->second; });
             scopes.erase(it);
             return {};
         }
-        if (!valid_mount_root(path) || scopes.contains(key) || scopes.size() >= 256)
-            throw failure{sfs::code::denied};
+        require(valid_mount_root(path) && !scopes.contains(key) && scopes.size() < 256, code::denied);
         try {
             auto selected = select_root(path, export_host::login_home());
-            if (!valid_resolved_root(selected.name)) throw failure{sfs::code::denied};
+            require(valid_resolved_root(selected.name), code::denied);
             auto resolved = selected.name;
-            selected.name = visible_root(selected);
-            scopes.emplace(key, std::move(selected));
+            grant(std::move(key), std::move(selected));
             return resolved;
         } catch (const std::invalid_argument &) {
-            throw failure{sfs::code::denied};
+            throw failure{code::denied};
         }
     }
 
-    void handle(msg::watch request) {
+    void watch(msg::watch request) {
         auto [name, remove] = request;
-        if (!valid_export_path(name) || (!remove.empty() && !valid_export_path(remove)))
-            throw failure{sfs::code::malformed};
+        require(valid_export_path(name) && (remove.empty() || valid_export_path(remove)));
         auto [root, path] = resolve_path(name);
-        auto dir = fio::open_dir(root, path);
-        watches->replace(std::move(dir), str(name), remove);
+        watches->replace(fio::open_dir(root, path), str(name), remove);
     }
 
-    bool handle(msg::match request) {
+    bool match(msg::match request) {
         auto [name, digest] = request;
         auto [root, path] = resolve_path(name);
-        if (digest.size() != 32)
-            throw failure{sfs::code::malformed};
+        require(digest.size() == 32);
         return export_fs::match_sha256(root, path, digest);
     }
 
-    void handle(msg::sync request) { file_for(request.handle, sfs::write).f.sync(); }
+    void sync(msg::sync request) { file_for(request.handle, sfs::write).f.sync(); }
 
     opt<directory> listing;
 
-    reply handle(msg::list request) {
+    reply list(msg::list request) {
         const auto name = request.path;
         if (auto entries = children(name)) {
             reply out(sfs::result::last);
             out.add(u32(entries->size()));
             for (const auto &child : *entries) {
                 out.add(child);
-                out.attributes(0, 0040555, 0, 0);
+                out.attributes({0, 0040555, 0, 0});
             }
             return out;
         }
@@ -646,38 +597,14 @@ struct rpc_server {
     rpc_server(export_link &link, filesystem_service &service) : link(link), service(service) {}
 
     static reply respond(auto operation) try {
-        using result = decltype(operation());
-        if constexpr (std::is_void_v<result>) {
-            operation();
-            return status();
-        } else if constexpr (std::same_as<result, reply>) {
-            return operation();
-        } else if constexpr (std::same_as<result, lookup_result>) {
-            auto [name, attributes] = operation();
-            reply out(name ? sfs::result::name : sfs::result::attrs);
-            if (name) out.add(*name);
-            if (attributes) out.attributes(*attributes);
-            return out;
-        } else {
-            auto value = operation();
-            reply out(sfs::result::extended);
-            if constexpr (std::same_as<result, fio::metadata>)
-                out.attributes(value);
-            else if constexpr (std::same_as<result, bool>)
-                out.add(u8(value));
-            else if constexpr (std::same_as<result, arr<u64, 11>>)
-                for (auto counter : value) out.add(counter);
-            else
-                out.add(value);
-            return out;
-        }
+        return operation();
     } catch (failure e) {
         return status(e.code);
     } catch (const std::system_error &e) {
-        auto code = e.code();
-        return status(code == std::errc::no_such_file_or_directory ? sfs::code::missing :
-                      code == std::errc::file_exists ? sfs::code::exists :
-                      code == std::errc::permission_denied ? sfs::code::denied : sfs::code::failure);
+        auto ec = e.code();
+        return status(ec == std::errc::no_such_file_or_directory ? code::missing :
+                      ec == std::errc::file_exists ? code::exists :
+                      ec == std::errc::permission_denied ? code::denied : code::failure);
     }
 
     reply read_reply(msg::read request, str storage = {}) {
@@ -689,71 +616,56 @@ struct rpc_server {
     }
 
     void unpack(sfs::block &block) {
-        if (block.compressed) {
-            if (!snappy) throw failure{sfs::code::malformed};
-            if (decoded_write.empty()) decoded_write.resize(transfer_block);
-            auto size = decompress_payload(block.bytes, decoded_write);
-            if (!size) throw failure{sfs::code::malformed};
-            block = {str_view(decoded_write).substr(0, size), false};
+        if (!block.compressed) {
+            require(block.bytes.size() <= transfer_block);
+            return;
         }
-        if (block.bytes.size() > transfer_block) throw failure{sfs::code::malformed};
+        require(snappy);
+        if (decoded_write.empty()) decoded_write.resize(transfer_block);
+        auto size = decompress_payload(block.bytes, decoded_write);
+        require(size != 0);
+        block = {str_view(decoded_write).substr(0, size), false};
     }
 
-    template<class M>
-    reply invoke(input in) {
-        return respond([&] {
-            // OPEN and LOOKUP each have two layouts under the same opcode.
-            if constexpr (std::same_as<M, msg::lookup>) {
-                auto mode = sfs::lookup(in.peek<u8>());
-                if (mode == sfs::lookup::handle) return service.handle(in.decode<msg::fstat>());
-                if (mode > sfs::lookup::target) throw failure{sfs::code::malformed};
-            }
-            if constexpr (std::same_as<M, msg::open>) {
-                if (in.peek<u32>() == sfs::directory) {
-                    service.handle(in.decode<msg::mkdir>());
-                    return status();
-                }
-            }
-            if constexpr (std::same_as<M, msg::watch>)
-                if (!service.watches) throw failure{sfs::code::unsupported};
-            if constexpr (std::same_as<M, msg::setattr>)
-                if (service.read_only) throw failure{sfs::code::denied};
-
-            auto request = in.read<M>();
-            if constexpr (std::same_as<M, msg::setattr>) validate(request);
-            in.finish();
-            if constexpr (std::same_as<M, msg::write>) unpack(request.data);
-            if constexpr (std::same_as<M, msg::mounted>) {
-                if (!link.announce(request.point)) throw failure{sfs::code::malformed};
-                return reply(sfs::result::extended);
-            } else {
-                return service.handle(request);
-            }
-        });
-    }
-
-    // Build once at compile time. The request type supplies both the opcode
-    // and the overload of handle, so there is no separate runtime registry.
-    template<class... M>
-    static consteval auto routes() {
-        using handler = reply (rpc_server::*)(input);
-        arr<handler, 256> table{};
-        auto bind = [&]<class T>() {
-            auto &slot = table[u8(T::opcode)];
-            if (slot) throw "duplicate shoreFS opcode";
-            slot = &rpc_server::invoke<T>;
-        };
-        (bind.template operator()<M>(), ...);
-        return table;
+    template<class M, auto F> reply invoke(input in) {
+        auto request = in.read<M>();
+        if constexpr (std::same_as<M, msg::setattr>) validate(request);
+        in.finish();
+        if constexpr (std::same_as<M, msg::write>) unpack(request.data);
+        if constexpr (std::is_void_v<std::invoke_result_t<decltype(F), filesystem_service &, M>>) {
+            (service.*F)(request);
+            return status();
+        } else {
+            return reply((service.*F)(request));
+        }
     }
 
     reply dispatch(sfs::op op, input in) {
-        static constexpr auto table = routes<
-            msg::lookup, msg::list, msg::open, msg::close, msg::write, msg::setattr,
-            msg::remove, msg::rename, msg::sync, msg::mounted, msg::space, msg::match,
-            msg::watch, msg::scope>();
+        static constexpr auto table = [] consteval {
+            arr<reply (rpc_server::*)(input), 256> handlers{};
+            sfs::bind_methods<filesystem_service>([&]<class M, auto F> {
+                handlers[u8(M::opcode)] = &rpc_server::invoke<M, F>;
+            });
+            return handlers;
+        }();
+
+        // Only OPEN and LOOKUP multiplex two request layouts on one opcode.
+        if (op == sfs::op::lookup) {
+            auto mode = sfs::lookup(in.peek<u8>());
+            require(mode <= sfs::lookup::target);
+            if (mode == sfs::lookup::handle) return invoke<msg::fstat, &filesystem_service::fstat>(in);
+        }
+        if (op == sfs::op::open && in.peek<u32>() == sfs::directory)
+            return invoke<msg::mkdir, &filesystem_service::mkdir>(in);
+        if (op == sfs::op::watch) require(bool(service.watches), code::unsupported);
+        if (op == sfs::op::setattr) require(!service.read_only, code::denied);
+        if (op == sfs::op::mounted) {
+            require(link.announce(in.decode<msg::mounted>().point));
+            return reply(sfs::result::extended);
+        }
         auto handler = table[u8(op)];
-        return handler ? (this->*handler)(in) : status(sfs::code::malformed);
+        require(handler != nullptr);
+        return (this->*handler)(in);
     }
 
     std::stop_source stop;
@@ -793,35 +705,25 @@ struct rpc_server {
         auto out = co_await capy::run(disk->get_executor())(disk_read(request, std::move(storage)));
         // At most one bulk writer can queue at the shared output. A lookup
         // or notification can then pass the rest of a completed read batch.
-        auto [ec] = co_await bulk_writer.lock();
+        auto [ec, lock] = co_await bulk_writer.scoped_lock();
         if (ec) throw std::system_error(ec);
-        capy::async_mutex::lock_guard lock(&bulk_writer);
         co_await link.write(out.frame(id));
         SSHO_PROBE(end, exporter, sfs::op::read, id, out.data.size());
         if (out.type() == u8(sfs::result::data)) buffers.push_back(std::move(out.data));
     }
 
-    void finish(std::exception_ptr error) noexcept {
-        if (error && !stop.stop_requested()) failure_reason = error;
-        stop.request_stop();
-    }
-
-    // The request loop, watch and control monitor share a session lifetime.
-    auto launch() {
-        return capy::run_async(link.context.get_executor(), stop.get_token(),
-            [this](std::exception_ptr error = {}) noexcept { finish(error); });
-    }
-
-    void submit(msg::read request, u32 id) {
-        if (!disk)
-            disk.emplace(std::clamp<unsigned>(std::thread::hardware_concurrency(), 2, slots));
-        ++active;
+    // A bulk completion frees one slot. Other tasks own the session lifetime.
+    void launch(task<void> work, bool is_bulk = false) {
+        if (is_bulk) ++active;
         capy::run_async(link.context.get_executor(), stop.get_token(),
-            [this](std::exception_ptr error = {}) noexcept {
-                if (error) finish(error);
-                --active;
-                progress.set();
-            })(bulk(request, id));
+            [this, is_bulk](std::exception_ptr error = {}) noexcept {
+                if (error && !stop.stop_requested()) failure_reason = error;
+                if (!is_bulk || error) stop.request_stop();
+                if (is_bulk) {
+                    --active;
+                    progress.set();
+                }
+            })(std::move(work));
     }
 
     task<void> drain(usize limit = 0) {
@@ -842,11 +744,10 @@ struct rpc_server {
     }
 
     reply hello(input in, u8 op, u32 id, source mode) {
-        if (op != u8(sfs::op::hello) || id != sfs::version) throw failure{sfs::code::malformed};
+        require(op == u8(sfs::op::hello) && id == sfs::version);
         auto [selector, features] = in.decode<msg::hello>();
-        if (features > 7 || (mode == source::reverse && selector != "peer") ||
-            (mode == source::local && !selector.empty() && selector != "peer"))
-            throw failure{sfs::code::malformed};
+        require(features <= 7);
+        require(mode == source::direct || selector == "peer" || (mode == source::local && selector.empty()));
         reply ack(sfs::result::ready);
         auto paths = mode == source::direct ? service.select(selector) : str{};
         auto identity = str(service.read_only ? "r0" : "w0") + export_host::host_name() + paths;
@@ -861,29 +762,27 @@ struct rpc_server {
     task<void> serve(source mode, bool managed) {
         if (managed) {
             co_await register_mount(link);
-            launch()(supervise());
+            launch(supervise());
         }
         bool ready = false;
         str packet;
         u32 size;
         while (co_await link.read(reinterpret_cast<char *>(&size), 4)) {
             size = byte_order<std::endian::big>(size);
-            if (size < sfs::routing_size || size > max_packet)
-                throw failure{sfs::code::malformed};
+            require(size >= sfs::routing_size && size <= sfs::max_frame);
             packet.resize(size);
-            if (!co_await link.read(packet.data(), size))
-                throw failure{sfs::code::malformed};
+            require(co_await link.read(packet.data(), size));
             input in{packet};
             auto op = in.number<u8>();
             auto id = in.number();
             if (!ready) {
                 auto ack = hello(in, op, id, mode);
                 co_await link.write(ack.frame(id));
-                if (service.watches) launch()(notify());
+                if (service.watches) launch(notify());
                 ready = true;
                 continue;
             }
-            if (!id) throw failure{sfs::code::malformed};
+            require(id != 0);
             SSHO_PROBE(begin, exporter, op, id, size + 4);
             const auto code = sfs::op(op);
             // Bulk reads own their arguments. No packet views escape to the disk pool.
@@ -892,14 +791,15 @@ struct rpc_server {
                 request = in.decode<msg::read>();
                 if (request->length > 4096) {
                     if (active == slots) co_await drain(slots - 1);
-                    submit(*request, id);
+                    if (!disk) disk.emplace(std::clamp<unsigned>(std::thread::hardware_concurrency(), 2, slots));
+                    launch(bulk(*request, id), true);
                     continue;
                 }
             }
             // Mutations wait for every earlier reader.
             if (code != sfs::op::read && code != sfs::op::lookup && active)
                 co_await drain();
-            auto out = request ? read_reply(*request) : dispatch(code, in);
+            auto out = request ? read_reply(*request) : respond([&] { return dispatch(code, in); });
             [[maybe_unused]] usize sent{};
             for (;;) {
                 co_await link.write(out.frame(id));
@@ -920,7 +820,7 @@ struct rpc_server {
     }
 
     int run(source mode = source::local, bool managed = false) {
-        launch()(serve(mode, managed));
+        launch(serve(mode, managed));
         link.context.run();
         if (failure_reason) std::rethrow_exception(failure_reason);
         return link.finish();

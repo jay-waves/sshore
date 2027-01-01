@@ -38,11 +38,14 @@ declarations for the channel, executor context and CLI parser.
 
 ## Serving requests
 
-The [exporter](../mount/mount_server.cpp) keeps the filesystem and RPC session separate.
-`rpc_server` builds its dispatch table from message opcodes at compile time. It validates
-each complete body before calling `filesystem_service::handle`, then maps the return value
-or exception to a response. Only the sender assigns the request ID. The [stream probe](../tests/mount/rpc_probe.cpp)
-checks that a rejected CLOSE leaves its handle usable.
+The [v3 schema](../mount/sfs.hpp) declares each opcode, success replies and request
+fields once. It generates the request aggregates, client reply checks and server bindings.
+An RPC row binds the [filesystem method](../mount/mount_server.cpp) with the same name.
+A session row delegates to the handshake, announcement or read scheduler.
+
+A `void` method sends OK. A value selects a typed reply. The server maps filesystem
+exceptions and failed preconditions to status codes. The [stream probe](../tests/mount/rpc_probe.cpp)
+checks that a malformed CLOSE leaves its handle usable.
 
 OPEN and LOOKUP use a discriminator to select their request layout. READ goes directly
 to the read scheduler. Large reads own their decoded arguments while queued. LIST decodes

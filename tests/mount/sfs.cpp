@@ -219,7 +219,7 @@ TEST_CASE("shoreFS aborts the session when a response consumer throws") {
     CHECK(run(context, peer.exchange({&hello, 1}, reject)) != 0);
     CHECK(stream.canceled);
     const auto sent = stream.output.size();
-    auto lookup = sfs::lookup_request(sfs::lookup::path, "/");
+    sfs::request lookup = sfs::msg::lookup{u8(sfs::lookup::path), "/"};
     CHECK(run(context, peer.exchange({&lookup, 1}, [](u32, sfs::response) {})) != 0);
     CHECK(stream.output.size() == sent);
 }
@@ -252,7 +252,7 @@ TEST_CASE("shoreFS rejects unsolicited changes without a listener") {
     REQUIRE(run(context, peer.exchange({&hello, 1}, discard)) == 0);
     stream.reply(sfs::result(directory_change), 0, 9);
     stream.input.append(4, '\0');
-    auto lookup = sfs::lookup_request(sfs::lookup::path, "/");
+    sfs::request lookup = sfs::msg::lookup{u8(sfs::lookup::path), "/"};
     CHECK(run(context, peer.exchange({&lookup, 1}, discard)) != 0);
     CHECK(stream.canceled);
 }

@@ -48,12 +48,6 @@ public:
 inline request hello(str_view root = {}, bool watch = false, bool compress = true, bool leases = false) {
     return msg::hello{root, u8(u8(watch) | (compress ? 2 : 0) | (leases ? 4 : 0))};
 }
-inline request lookup_request(lookup mode, str_view target) {
-    return msg::lookup{u8(mode), target};
-}
-inline request open_file(str_view path, u32 flags, u32 mode = 0644, u64 release = 0) {
-    return msg::open{flags, mode, path, release};
-}
 inline request read_at(u64 handle, u64 offset, u32 length) {
     if (length > transfer_block) throw std::length_error("mount read too large");
     return msg::read{handle, offset, length};

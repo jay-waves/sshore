@@ -24,6 +24,7 @@
 #include <semaphore>
 #include <stdexcept>
 #include <thread>
+#include <type_traits>
 #include <variant>
 
 namespace ssho {
@@ -229,6 +230,22 @@ struct mount_client::state {
     int exchange(std::span<sfs::request>, const callback &, session_queue::lease * = nullptr);
     int call(sfs::request, const callback & = {});
     int call(opt<sfs::request>, sfs::request, const callback &, session_queue::lease * = nullptr);
+    template<class M, class Decode>
+    auto query(M request, Decode decode) -> expected<std::invoke_result_t<Decode, response &>, int> {
+        auto guard = queue.acquire();
+        std::invoke_result_t<Decode, response &> value{};
+        int rc = call(request, [&](u32, response &r) { value = decode(r); });
+        if (rc) return std::unexpected(rc);
+        return value;
+    }
+
+    int mutate(const auto &request) {
+        if (!writable) return -EROFS;
+        auto guard = queue.acquire();
+        return call(request);
+    }
+
+    int attributes(auto request, attrs &info);
     void changed(str_view);
     bool accept_grant(u64 version);
     bool poll_events();
@@ -571,16 +588,12 @@ void mount_client::initialize(const str &request) {
 expected<entry, int> mount_client::resolve(const str &path) {
     if (path.empty() || path.contains('\0'))
         return std::unexpected(-EINVAL);
-    auto guard = impl->queue.acquire();
-    entry value{};
-    int rc = impl->call(sfs::lookup_request(sfs::lookup::canonical, path), [&](u32, response &r) {
-        value.name = r.string();
+    return impl->query(msg::lookup{u8(sfs::lookup::canonical), path}, [](response &r) {
+        auto name = r.string();
         auto info = describe(r);
-        if (!info || !valid_export_path(value.name)) throw std::runtime_error("invalid mount entry");
-        value.info = *info;
+        if (!info || !valid_export_path(name)) throw std::runtime_error("invalid mount entry");
+        return entry{str(name), *info};
     });
-    if (rc) return std::unexpected(rc);
-    return value;
 }
 
 opt<str> mount_client::change_scope(str_view key, str_view path) {
@@ -615,47 +628,59 @@ bool mount_client::connected() {
 }
 
 expected<bool, int> mount_client::match_sha256(const str &path, const arr<u8, 32> &digest) {
-    auto guard = impl->queue.acquire();
-    bool match{};
-    int rc = impl->call(msg::match{path, {reinterpret_cast<const char *>(digest.data()), 32}},
-                  [&](u32, response &r) { match = r.number<u8>() == 1; });
-    if (rc) return std::unexpected(rc);
-    return match;
+    return impl->query(msg::match{path, {reinterpret_cast<const char *>(digest.data()), digest.size()}},
+                       [](response &r) { return r.number<u8>() == 1; });
+}
+
+// Path and handle lookups share admission, watch ordering and epoch checks.
+// Only path lookups cache a missing entry.
+int mount_client::state::attributes(auto request, attrs &info) {
+    constexpr bool by_path = std::same_as<decltype(request), msg::lookup>;
+    auto guard = queue.acquire();
+    if (!poll_events()) return -EIO;
+    const auto epoch = generation;
+    opt<sfs::request> subscription;
+    if constexpr (by_path) {
+        subscription = watch(mount_parent(request.path));
+        if (auto hit = writable || subscription ? nullptr : cache.find(request.path)) {
+            if (!*hit) return -ENOENT;
+            info = **hit;
+            return 0;
+        }
+    } else {
+        if (auto hit = writable ? nullptr : cache.file(request.handle)) {
+            info = *hit;
+            return 0;
+        }
+        if (auto it = handle_dirs.find(request.handle); it != handle_dirs.end())
+            subscription = watch(it->second);
+    }
+    opt<attrs> value;
+    int rc = call(std::move(subscription), request, [&](u32, response &r) { value = describe(r); }, &guard);
+    if (!writable && epoch == generation) {
+        if constexpr (by_path) {
+            if ((!rc && value) || rc == -ENOENT) cache.remember(request.path, value);
+        } else if (!rc && value) cache.remember_file(request.handle, *value);
+    }
+    if (rc) return rc;
+    if (!value) return by_path ? -EOPNOTSUPP : -EIO;
+    info = *value;
+    return 0;
 }
 
 int mount_client::stat(const str &path, attrs &info) {
-    auto guard = impl->queue.acquire();
-    if (!impl->poll_events())
-        return -EIO;
-    auto subscription = impl->watch(mount_parent(path));
-    const auto epoch = impl->generation;
-    if (auto hit = impl->writable || subscription ? nullptr : impl->cache.find(path)) {
-        if (!*hit)
-            return -ENOENT;
-        info = **hit;
-        return 0;
-    }
-    opt<attrs> value;
-    int rc = impl->call(std::move(subscription), sfs::lookup_request(sfs::lookup::link, path),
-                  [&](u32, response &r) { value = describe(r); }, &guard);
-    if (rc) {
-        if (!impl->writable && epoch == impl->generation && rc == -ENOENT)
-            impl->cache.remember(path, {});
-        return rc;
-    }
-    if (!value)
-        return -EOPNOTSUPP;
-    info = *value;
-    if (!impl->writable && epoch == impl->generation)
-        impl->cache.remember(path, info);
-    return 0;
+    return impl->attributes(msg::lookup{u8(sfs::lookup::link), path}, info);
+}
+
+int mount_client::fstat(file_id handle, attrs &info) {
+    return impl->attributes(msg::fstat{u8(sfs::lookup::handle), handle}, info);
 }
 
 int mount_client::readlink(const char *path, char *out, size_t capacity) {
     if (!capacity)
         return -EINVAL;
     auto guard = impl->queue.acquire();
-    return impl->call(sfs::lookup_request(sfs::lookup::target, path), [&](u32, response &r) {
+    return impl->call(msg::lookup{u8(sfs::lookup::target), path}, [&](u32, response &r) {
         out[r.string().copy(out, capacity - 1)] = 0;
     });
 }
@@ -752,7 +777,7 @@ int mount_client::open(const str &path, file_id &handle, int flags, unsigned mod
     const bool preload = use == intent::data && (!impl->writable || (impl->leases && access == sfs::read));
     const auto expiry = steady_clock::now() + read_lease;
     if (preload) access |= sfs::prefetch;
-    auto req = sfs::open_file(path, access, mode, impl->pending_close);
+    msg::open req{access, mode, path, impl->pending_close};
     if (preload) impl->pending_close = 0;
     int rc = impl->call(std::move(subscription), std::move(req), [&](u32, response &r) {
         file = r.number<u64>();
@@ -805,51 +830,21 @@ int mount_client::space(filesystem_space &out) {
     return 0;
 }
 
-int mount_client::fstat(file_id handle, attrs &info) {
-    auto guard = impl->queue.acquire();
-    if (!impl->poll_events())
-        return -EIO;
-    const auto epoch = impl->generation;
-    if (auto hit = impl->writable ? nullptr : impl->cache.file(handle)) {
-        info = *hit;
-        return 0;
-    }
-    opt<request> subscription;
-    if (auto it = impl->handle_dirs.find(handle); it != impl->handle_dirs.end())
-        subscription = impl->watch(it->second);
-    opt<attrs> value;
-    int rc = impl->call(std::move(subscription), msg::fstat{u8(sfs::lookup::handle), handle},
-                  [&](u32, response &r) { value = describe(r); }, &guard);
-    if (rc) return rc;
-    if (!value)
-        return -EIO;
-    info = *value;
-    if (!impl->writable && epoch == impl->generation)
-        impl->cache.remember_file(handle, info);
-    return 0;
-}
-
 int mount_client::sync(file_id handle) {
     auto guard = impl->queue.acquire();
     return impl->call(msg::sync{handle});
 }
 
 int mount_client::mkdir(const char *path, unsigned) {
-    if (!impl->writable) return -EROFS;
-    auto guard = impl->queue.acquire();
-    return impl->call(msg::mkdir{sfs::directory, path});
+    return impl->mutate(msg::mkdir{sfs::directory, path});
 }
 
 int mount_client::remove(const char *path, bool directory) {
-    if (!impl->writable) return -EROFS;
-    auto guard = impl->queue.acquire();
-    return impl->call(msg::remove{directory, path});
+    return impl->mutate(msg::remove{directory, path});
 }
 
 int mount_client::rename(const char *from, const char *to, bool replace) {
-    if (!impl->writable) return -EROFS;
-    auto guard = impl->queue.acquire();
-    return impl->call(msg::rename{replace, from, to});
+    return impl->mutate(msg::rename{replace, from, to});
 }
 
 int mount_client::truncate(const char *path, u64 size, file_id file) {

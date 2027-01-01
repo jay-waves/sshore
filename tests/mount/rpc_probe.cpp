@@ -54,13 +54,13 @@ task<results<>> exercise(stdio_stream &stream, bool readonly) {
         denied.emplace_back(msg::setattr{.path = "file", .flags = attr_size});
         denied.emplace_back(msg::rename{0, "file", "renamed"});
         denied.emplace_back(msg::remove{0, "file"});
-        denied.push_back(open_file("file", sfs::write | sfs::truncate));
-        denied.push_back(open_file("missing", sfs::write | sfs::truncate));
+        denied.emplace_back(msg::open{sfs::write | sfs::truncate, 0644, "file"});
+        denied.emplace_back(msg::open{sfs::write | sfs::truncate, 0644, "missing"});
         auto [ec] = co_await peer.exchange(denied, [](u32, response r) { status(r, code::denied); });
         if (ec) co_return {ec};
     }
     u64 handle{};
-    request open = open_file("file", sfs::read | sfs::write | create | exclusive);
+    request open = msg::open{sfs::read | sfs::write | create | exclusive, 0644, "file"};
     auto [opened] = co_await peer.exchange({&open, 1}, [&](u32, response r) {
         if (readonly) return status(r, 3);
         check(r.kind == sfs::result::snapshot);
@@ -96,7 +96,7 @@ task<results<>> exercise(stdio_stream &stream, bool readonly) {
     batch.emplace_back(msg::setattr{.options = update::handle, .handle = handle,
                                     .flags = attr_size, .size = 37});
     batch.emplace_back(msg::close{handle});
-    batch.push_back(lookup_request(lookup::path, "moved"));
+    batch.emplace_back(msg::lookup{u8(lookup::path), "moved"});
     auto [read_error] = co_await peer.exchange(batch, [](u32 index, response r) {
         if (index < blocks) {
             check(r.kind == sfs::result::data && r.string() == str(transfer_block, char(index)));
@@ -134,7 +134,7 @@ task<results<>> exercise(stdio_stream &stream, bool readonly) {
     check(found && pages > 1 && entries == 2049);
     batch.clear();
     batch.emplace_back(msg::remove{0, "moved"});
-    batch.push_back(lookup_request(lookup::path, "../outside"));
+    batch.emplace_back(msg::lookup{u8(lookup::path), "../outside"});
     co_return co_await peer.exchange(batch, [](u32 i, response r) { status(r, i ? 3 : 0); });
 }
 } // namespace
