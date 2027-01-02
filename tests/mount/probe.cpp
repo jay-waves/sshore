@@ -111,8 +111,11 @@ static void check_volume(mount_client &remote) {
     create_file(remote, "/document.txt", "old document");
     create_file(remote, "/replacement.txt", "replacement");
     mount_client::file old{}, current{};
+    attrs before{}, after{};
     if (remote.open("/document.txt", old) ||
+        remote.stat("/document.txt", before) ||
         remote.rename("/replacement.txt", "/document.txt", true) ||
+        remote.stat("/document.txt", after) || before.id.path == after.id.path ||
         remote.open("/document.txt", current))
         throw std::runtime_error("cannot replace open document");
     auto original = std::move(old);

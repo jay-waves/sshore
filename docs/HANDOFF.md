@@ -17,13 +17,18 @@
 - Pin 只管借用期。缓存按身份失效，WATCH 按订阅存活，二者都不延长文件寿命。
 - 协程在 Capy 启动器内创建。小块随请求回收，大块按并发预算复用。
 
-## 优先修复祖先目录的重复查询
+## 祖先目录的重复查询
 
 Windows Explorer 浏览 100 个文件，三轮路径 GETATTR 可写 1517–1686 次，只读均为 26 次。
 第三轮可写仅涉及 19 个路径，前六级祖先占 1242 次，样本文件自身为 0 次。
 
-[路径查询](../mount/mount_attributes.cpp) 在可写挂载绕过缓存。WALK 和 OPENAT 的属性
-只随 fid 保存，后续按名查询无法复用。关闭 fid 不应抹掉名字绑定。
+[路径查询](../mount/mount_attributes.cpp) 已在可写挂载复用成功的 GETATTR，期限 10 ms。
+本地变更推进整会话代数，旧回包不得回填。未命中和目录列表仍不缓存。
+Windows MSVC Release 下，[solo-ancestors](../tests/benchmarks/mount.cpp) 300 次操作
+（100 个文件、六级祖先、三轮）ETW 客户端 GETATTR 从 2100 次降至 106 次。
+这是本地管道样本，跨过期窗口会增加请求，仍需复测真实 Explorer。
+
+WALK 和 OPENAT 的属性仍只随 fid 保存。若实测需要进一步减少往返：
 
 - 收敛[现有缓存](../mount/mount_cache.hpp)。dentry 按挂载、父目录身份和子名绑定 qid，
   attrs 单独过期。已打开对象继续用 fid，虚拟祖先由本地挂载表回答。

@@ -89,7 +89,9 @@ int mount_client::mkdir(name entry, unsigned mode) {
     auto guard = impl->queue.acquire();
     auto target = impl->resolve_name(entry);
     if (!target) return target.error();
-    return impl->call(msg::mkdir{target->base, target->path, mode}, [](u32, response &r) { r.attributes(); }, &guard);
+    int rc = impl->call(msg::mkdir{target->base, target->path, mode}, [](u32, response &r) { r.attributes(); }, &guard);
+    ++impl->cache.generation;
+    return rc;
 }
 
 int mount_client::remove(name entry, bool directory) {
@@ -97,7 +99,9 @@ int mount_client::remove(name entry, bool directory) {
     auto guard = impl->queue.acquire();
     auto target = impl->resolve_name(entry);
     if (!target) return target.error();
-    return impl->call(msg::unlinkat{target->base, target->path, u8(directory)}, {}, &guard);
+    int rc = impl->call(msg::unlinkat{target->base, target->path, u8(directory)}, {}, &guard);
+    ++impl->cache.generation;
+    return rc;
 }
 
 int mount_client::rename(name from, name to, bool replace) {
@@ -107,6 +111,8 @@ int mount_client::rename(name from, name to, bool replace) {
     if (!src) return src.error();
     auto dst = impl->resolve_name(to);
     if (!dst) return dst.error();
-    return impl->call(msg::renameat{src->base, src->path, dst->base, dst->path, u8(replace)}, {}, &guard);
+    int rc = impl->call(msg::renameat{src->base, src->path, dst->base, dst->path, u8(replace)}, {}, &guard);
+    ++impl->cache.generation;
+    return rc;
 }
 } // namespace ssho

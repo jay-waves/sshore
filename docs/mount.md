@@ -161,7 +161,10 @@ only prefetch children visited in the last 30 days. Direct daemon mounts keep ha
 in the user's cache by account, SSH destination, user and export root. Reverse mounts use
 session history.
 
-Writable mounts bypass path and directory caches. Changing grants invalidates
+Writable mounts reuse successful path GETATTR results for up to 10 ms. Local mutations
+advance the session generation, invalidating these results across aliases and preventing
+older replies from repopulating the cache. Missing names and directory listings remain
+uncached on writable mounts. Changing grants invalidates
 cached metadata and file data. Revocation retires the affected export handles. Data already
 delivered to applications cannot be recalled. Shared FUSE volumes use direct I/O so reads
 continue to pass through the worker.

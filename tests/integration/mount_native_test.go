@@ -31,6 +31,7 @@ const (
 	rpcAttach  = 104
 	rpcGetAttr = 24
 	rpcOpenAt  = 12
+	rpcWalk    = 110
 	rpcClunk   = 120
 	rpcRead    = 116
 	rpcWrite   = 118
@@ -44,7 +45,7 @@ type nativeReadHandler struct {
 	writes                                                        atomic.Int32
 	home                                                          string
 	verifyUpdates                                                 bool
-	opens, closes, reads, lookups                                 atomic.Int32
+	opens, walks, closes, reads, lookups                          atomic.Int32
 	missing, document, pathUpdates, handleUpdates, rejectedWrites atomic.Int32
 }
 
@@ -109,6 +110,8 @@ func (h *nativeReadHandler) forward(dst io.Writer, src io.Reader, disconnect fun
 			case "document":
 				h.document.Add(1)
 			}
+		case rpcWalk:
+			h.walks.Add(1)
 		case rpcOpenAt:
 			h.opens.Add(1)
 			rejected = h.verifyUpdates && filepath.Base(name) == "rejected"

@@ -67,6 +67,7 @@ int mount_client::open(name entry, file &out, int flags, unsigned mode, attrs *o
         }
     }, &guard);
     if (flags & O_TRUNC) impl->cache.invalidate_reads();
+    else if (flags & O_CREAT) ++impl->cache.generation;
     if (rc) return rc;
     // Detach can revoke the attachment while OPENAT is in flight.
     if (epoch != impl->cache.generation && scope && !impl->mounts.has_scope(scope))

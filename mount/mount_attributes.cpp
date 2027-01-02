@@ -8,8 +8,9 @@ int mount_client::stat(str_view path, attrs &info) {
     if (!impl->apply_changes()) return -EIO;
     auto subscription = impl->watches.prepare(mount_parent(path));
     const auto epoch = impl->cache.generation;
-    if (!impl->mounts.writable && !subscription) {
-        if (auto hit = impl->cache.metadata.find(path)) {
+    const opt<u64> writable_epoch = impl->mounts.writable ? opt<u64>{epoch} : std::nullopt;
+    if (!subscription) {
+        if (auto hit = impl->cache.metadata.find(path, steady_clock::now(), writable_epoch)) {
             if (!*hit) return -ENOENT;
             info = **hit;
             return 0;
@@ -19,8 +20,8 @@ int mount_client::stat(str_view path, attrs &info) {
     opt<attrs> value;
     int rc = impl->call(std::move(subscription), msg::getattr{base, name, u8(sfs::view::link)},
                         [&](u32, response &r) { value = describe(r); }, &guard);
-    if (!impl->mounts.writable && epoch == impl->cache.generation && ((!rc && value) || rc == -ENOENT))
-        impl->cache.metadata.remember(path, value);
+    if (epoch == impl->cache.generation && ((!rc && value) || (!writable_epoch && rc == -ENOENT)))
+        impl->cache.metadata.remember(path, value, steady_clock::now(), writable_epoch);
     if (rc) return rc;
     if (!value) return -EOPNOTSUPP;
     info = *value;

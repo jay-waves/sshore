@@ -143,6 +143,7 @@ class metadata_cache {
         directory_snapshot entries;
         steady_clock::time_point expires;
         size_t bytes;
+        opt<u64> epoch;
     };
     using nodes = std::list<node>;
     nodes recent;
@@ -174,10 +175,11 @@ class metadata_cache {
     }
 
     void insert(std::string_view path, inode_key key, opt<attrs> info,
-                directory_snapshot entries, steady_clock::time_point now, bool speculative = false) {
+                directory_snapshot entries, steady_clock::time_point now, bool speculative = false,
+                opt<u64> epoch = {}) {
         if (path.size() > 4096)
             return;
-        const auto expiry = now + std::chrono::seconds(entries ? 5 : 1);
+        const auto expiry = now + (epoch ? read_lease : std::chrono::seconds(entries ? 5 : 1));
         size_t cost = sizeof(node) + path.size();
         if (entries) {
             if (auto it = directories.find(path); it != directories.end())
@@ -194,7 +196,7 @@ class metadata_cache {
             erase(it->second);
 
         bytes += cost;
-        recent.push_front({str(path), key, info, entries, expiry, cost});
+        recent.push_front({str(path), key, info, entries, expiry, cost, epoch});
         auto item = recent.begin();
         if (speculative)
             recent.splice(recent.end(), recent, item);
@@ -222,14 +224,15 @@ class metadata_cache {
         }
     }
 
-    const opt<attrs> *find(std::string_view path, steady_clock::time_point now = steady_clock::now()) {
+    const opt<attrs> *find(std::string_view path, steady_clock::time_point now = steady_clock::now(),
+                           opt<u64> epoch = {}) {
         auto item = lookup(paths, path, now);
-        return item ? &item->info : nullptr;
+        return item && item->epoch == epoch ? &item->info : nullptr;
     }
 
     void remember(std::string_view path, opt<attrs> info,
-                  steady_clock::time_point now = steady_clock::now()) {
-        insert(path, {}, info, {}, now);
+                  steady_clock::time_point now = steady_clock::now(), opt<u64> epoch = {}) {
+        insert(path, {}, info, {}, now, false, epoch);
     }
 
     directory_snapshot list(std::string_view path, steady_clock::time_point now = steady_clock::now(),

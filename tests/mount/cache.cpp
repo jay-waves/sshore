@@ -69,6 +69,15 @@ TEST_CASE("mount-cache: reads must fit a live window on the same handle") {
     CHECK_FALSE(cache.copy(&block, 10, out));
 }
 
+TEST_CASE("mount-cache: writable path hits require the same generation and an unexpired lease") {
+    metadata_cache cache;
+    const auto now = std::chrono::steady_clock::now();
+    cache.remember("/parent", attrs{}, now, 0);
+    CHECK(cache.find("/parent", now, 0));
+    CHECK_FALSE(cache.find("/parent", now, 1));
+    CHECK_FALSE(cache.find("/parent", now + read_lease, 0));
+}
+
 TEST_CASE("mount-cache: invalidation respects subtree boundaries") {
     metadata_cache cache;
     auto snapshot = std::make_shared<listing>();

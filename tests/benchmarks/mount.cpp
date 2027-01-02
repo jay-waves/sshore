@@ -27,6 +27,15 @@ using timer = std::chrono::steady_clock;
 using operation_type = void (*)(mount_client &, usize);
 
 operation_type select_operation(str_view name) {
+    if (name == "ancestors")
+        return [](mount_client &remote, usize i) {
+            attrs info{};
+            for (auto path : {"/a", "/a/b", "/a/b/c", "/a/b/c/d", "/a/b/c/d/e", "/a/b/c/d/e/f"})
+                if (remote.stat(path, info) || !info.directory)
+                    throw std::runtime_error("missing ancestor");
+            if (remote.stat("/a/b/c/d/e/f/" + std::to_string(i % 100), info) || info.directory)
+                throw std::runtime_error("missing child");
+        };
     if (name == "watch-change")
         return [](mount_client &remote, usize i) { change_and_wait(remote, i + 1); };
     if (name == "watch-ack")
@@ -195,6 +204,11 @@ int main(int argc, char **argv) try {
     mount_fixture files;
     fs::current_path(files.root);
     prepare(scenario.contains("watch"));
+    if (scenario.ends_with("ancestors")) {
+        fs::create_directories("a/b/c/d/e/f");
+        for (int i = 0; i < 100; ++i)
+            std::ofstream("a/b/c/d/e/f/" + std::to_string(i)).close();
+    }
     const bool readonly = scenario.contains("watch") || scenario.contains("ro-");
     with_export(executable, {.readonly = readonly, .samples = count}, [&] { benchmark(scenario, count); });
     return 0;
