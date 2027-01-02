@@ -118,6 +118,9 @@ on terminal replies. Bulk transfers adapt between 2 and 16 MiB over SSH and use 
 2 MiB on reverse pipes.
 The [Linux adapter](../mount/linux/client.cpp) and
 [Windows adapter](../mount/windows/client.cpp) share the same request engine.
+The [WinFsp bridge](../mount/windows/winfsp_bridge.cpp) admits concurrent positional
+writes. Flush, resize, append and constrained writes exclude writes on the same
+registered node. Close waits for handle users and releases namespace locks before CLUNK.
 
 ## Export file I/O
 

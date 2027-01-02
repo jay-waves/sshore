@@ -23,7 +23,8 @@ using volume_info = FSP_FSCTL_VOLUME_INFO;
 struct node {
     std::wstring name;
     size_t refs = 0;
-    std::mutex update;
+    // Fence EOF-dependent changes and flushes against positional writes.
+    std::shared_mutex extent;
 };
 
 struct file {
@@ -89,8 +90,10 @@ struct mount {
     }
 
     void close(file *file) {
-        std::shared_lock path(names);
+        std::unique_ptr<struct file> owned(file);
+        std::unique_lock lifetime(file->io);
         {
+            std::shared_lock path(names);
             std::lock_guard guard(registry);
             *file->link = file->next;
             if (file->next)
@@ -99,12 +102,8 @@ struct mount {
             if (!--node.refs && !node.name.empty())
                 nodes.erase(node.name);
         }
-        {
-            std::unique_lock guard(file->io);
-            request r{.op = op::Close, .handle = file};
-            dispatch(client, r);
-        }
-        delete file;
+        request r{.op = op::Close, .handle = file};
+        dispatch(client, r);
     }
 
     ~mount() {
@@ -134,11 +133,9 @@ void describe(const metadata &m, info &info) {
 
 NTSTATUS call(fs *fs, request &r, info *info = nullptr) {
     auto &m = owner(fs);
-    if (!r.handle) {
-        std::shared_lock path(m.names);
-        return dispatch(m.client, r);
-    }
+    if (!r.handle) return dispatch(m.client, r);
     auto &file = *static_cast<struct file *>(r.handle);
+    std::shared_lock lifetime(file.io);
     auto &node = *file.node;
     if (r.op == op::Rename || r.op == op::Remove) {
         std::unique_lock path(m.names);
@@ -154,18 +151,14 @@ NTSTATUS call(fs *fs, request &r, info *info = nullptr) {
         }
         return status;
     }
-    if (r.op == op::read) {
-        std::shared_lock guard(file.io);
-        return dispatch(m.client, r);
-    }
-    std::unique_lock guard(file.io);
-    if (r.op == op::List || r.op == op::CanDelete)
-        return dispatch(m.client, r);
-    std::lock_guard update(node.update);
+    std::shared_lock write(node.extent, std::defer_lock);
+    std::unique_lock fence(node.extent, std::defer_lock);
+    if (r.op == op::SetSize || r.op == op::Flush || (r.op == op::write && r.options))
+        fence.lock();
+    else if (r.op == op::write)
+        write.lock();
     auto status = dispatch(m.client, r);
-    if (NT_SUCCESS(status) && info) {
-        describe(r.info, *info);
-    }
+    if (NT_SUCCESS(status) && info) describe(r.info, *info);
     return status;
 }
 
@@ -240,11 +233,13 @@ NTSTATUS resize(fs *fs, PVOID h, UINT64 size, BOOLEAN allocation, info *info) {
 
 NTSTATUS list(fs *fs, PVOID h, PWSTR, PWSTR marker, PVOID data, ULONG length, PULONG bytes) {
     *bytes = 0;
-    auto dir = &static_cast<struct file *>(h)->directory;
+    auto &file = *static_cast<struct file *>(h);
+    std::shared_lock lifetime(file.io);
+    auto dir = &file.directory;
     NTSTATUS status = STATUS_SUCCESS;
     if (FspFileSystemAcquireDirectoryBuffer(dir, marker == nullptr, &status)) {
         request r{.op = op::List, .handle = h, .buffer = dir};
-        status = call(fs, r);
+        status = dispatch(owner(fs).client, r);
         FspFileSystemReleaseDirectoryBuffer(dir);
     }
     if (NT_SUCCESS(status))

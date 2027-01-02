@@ -120,14 +120,13 @@ struct context {
             r.info = describe(info, true);
             return STATUS_SUCCESS;
         }
-        if (r.options && !file.append_only) {
-            if (int rc = file.handle.stat(info))
-                return status(rc);
+        if (file.append_only) {
+            if (r.options != 1) return STATUS_ACCESS_DENIED;
+            r.offset = 0; // The native append handle selects EOF atomically.
+        } else if (r.options) {
+            if (int rc = file.handle.stat(info)) return status(rc);
+            if (r.options & 1) r.offset = info.filesize;
         }
-        if (file.append_only && r.options != 1)
-            return STATUS_ACCESS_DENIED;
-        if (r.options & 1)
-            r.offset = info.filesize;
         if (r.options & 2) {
             if (r.offset >= info.filesize) {
                 r.info = describe(info, true);
