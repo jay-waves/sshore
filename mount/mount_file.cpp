@@ -121,12 +121,10 @@ void mount_client::state::bind_file(file &out, file_id id, file_id scope, str_vi
         cache.metadata.remember_inode(out.key(), info, parent);
 }
 
-// One scratch area per filesystem call. Reuse capacity across windows, never
-// across concurrent operations. Frames die after the router drops their tags.
+// Retain only the large compression scratch across windows.
 struct mount_client::state::transfer {
     const mount_client::file &object;
     state &session = *object.impl;
-    vec<request> batch;
     str encoded_write;
 
     template<class Byte>
@@ -143,7 +141,8 @@ auto mount_client::state::transfer::window(u64 offset, span<Byte> data,
     const auto budget = session.queue.budget(op);
     if (writing || !session.rpc.over_ssh() || budget < transfer_block)
         data = data.first(std::min(data.size(), budget));
-    batch.reserve(std::clamp<usize>((data.size() + transfer_block - 1) / transfer_block, 8, limit));
+    std::pmr::vector<request> batch{capy::get_recycling_memory_resource()};
+    batch.reserve(std::min<usize>(limit, (data.size() + transfer_block - 1) / transfer_block + !writing));
     if constexpr (!writing) {
         if (auto sub = session.watches.prepare(object.watch_path)) batch.push_back(std::move(*sub));
     }
@@ -184,7 +183,6 @@ auto mount_client::state::transfer::window(u64 offset, span<Byte> data,
         }
     }, &guard);
     const auto blocks = batch.size() - prefix_size;
-    batch.clear();
     if (rc) return {rc, false};
     if constexpr (writing) return {failure ? failure : int(sent), false};
     read_result prefix{0, false, parts.front().version};

@@ -7,7 +7,7 @@ int mount_client::state::exchange(std::span<request> batch, const callback &cons
     const bool opening = batch.front().code() == op::watch;
     // Renewals and LRU eviction flush the previous tag in the same write
     // batch, before installing the new watch and issuing its dependent RPC.
-    vec<request> renewed;
+    std::pmr::vector<request> renewed{capy::get_recycling_memory_resource()};
     if (opening && watches.previous()) {
         renewed.reserve(batch.size() + 1);
         renewed.emplace_back(msg::flush{watches.previous()});

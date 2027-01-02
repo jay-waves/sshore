@@ -285,8 +285,7 @@ struct rpc_server {
     }
 
     task<void> bulk(read_job job, str &buffer, u32 id) {
-        auto work = disk_read(job, snappy, std::move(buffer));
-        auto out = co_await capy::run(disk->get_executor())(std::move(work));
+        auto out = co_await capy::run(disk->get_executor())(disk_read(job, snappy, std::move(buffer)));
         job.file.reset();
         // At most one bulk writer can queue at the shared output. A lookup
         // or notification can then pass the rest of a completed read batch.
@@ -298,10 +297,10 @@ struct rpc_server {
         buffer = std::move(out.data);
     }
 
-    // A bulk completion frees one slot. Other tasks own the session lifetime.
-    void launch(task<void> work, u32 slot = 0) {
+    // Construct the task inside Capy's frame allocator scope.
+    auto launch(u32 slot = 0) {
         busy |= slot;
-        capy::run_async(link.context.get_executor(), stop.get_token(),
+        return capy::run_async(link.context.get_executor(), stop.get_token(),
             [this, slot](std::exception_ptr error = {}) noexcept {
                 if (error && !stop.stop_requested()) failure_reason = error;
                 if (!slot || error) stop.request_stop();
@@ -309,7 +308,7 @@ struct rpc_server {
                     busy &= ~slot;
                     progress.set();
                 }
-            })(std::move(work));
+            });
     }
 
     task<void> drain(usize limit = 0) {
@@ -382,7 +381,7 @@ struct rpc_server {
     task<void> serve(source mode, bool managed) {
         if (managed) {
             co_await register_mount(link);
-            launch(supervise());
+            launch()(supervise());
         }
         str packet;
         u32 size;
@@ -431,7 +430,7 @@ struct rpc_server {
                         if (busy == full) co_await drain(slots - 1);
                         if (!disk) disk.emplace(std::clamp<unsigned>(std::thread::hardware_concurrency(), 2, slots));
                         const auto index = std::countr_one(busy);
-                        launch(bulk(std::move(job), buffers[index], id), u32{1} << index);
+                        launch(u32{1} << index)(bulk(std::move(job), buffers[index], id));
                         continue;
                     }
                     result = read_reply(job, snappy);
@@ -471,7 +470,7 @@ struct rpc_server {
     }
 
     int run(source mode = source::local, bool managed = false) {
-        launch(serve(mode, managed));
+        launch()(serve(mode, managed));
         link.context.run();
         if (failure_reason) std::rethrow_exception(failure_reason);
         return link.finish();

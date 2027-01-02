@@ -3,6 +3,7 @@
 #include "probes.hpp"
 #include "sfs_codec.hpp"
 #include "coroutines.hpp"
+#include <boost/capy/ex/recycling_memory_resource.hpp>
 #include <boost/capy/io/read.hpp>
 #include <boost/capy/io/write.hpp>
 #include <boost/capy/when_all.hpp>
@@ -11,7 +12,9 @@
 #include <boost/capy/ex/async_mutex.hpp>
 #include <algorithm>
 #include <functional>
+#include <memory_resource>
 #include <mutex>
+#include <unordered_map>
 #include <stdexcept>
 
 namespace ssho::sfs {
@@ -41,7 +44,7 @@ template<class Stream> class client {
         flight *owner;
         u32 index;
     };
-    hash_map<u32, route> pending;
+    std::pmr::unordered_map<u32, route> pending{capy::get_recycling_memory_resource()};
 
     struct registration {
         client &peer;

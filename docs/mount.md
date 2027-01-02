@@ -36,8 +36,10 @@ On the exporter, CLUNK drops the binding. Root revocation waits for outstanding 
 
 - A tag borrows its flight through the terminal frame. WATCH then retains a callback
   with a separate lifetime. A request arena cannot own its dirty flag.
-- Each [file operation](../mount/mount_file.cpp) reuses its request vector and compression
-  scratch space across transfer windows. Their capacity is released when the call ends.
+- Construct tasks inside the Capy launcher so frames use the executor's allocator.
+  Tag routing nodes and temporary request vectors use Capy's recycling memory resource.
+  The current pool covers allocations up to 2 KiB. [Writes](../mount/mount_file.cpp)
+  reuse larger compression scratch across windows of one call.
 - The fid table and each bulk READ coroutine share the opened file through a `file_pin`.
   The coroutine releases its pin when disk work finishes. Only the reply buffer stays
   reserved through output. Rebinding the number cannot retarget a read.

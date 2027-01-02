@@ -7,6 +7,7 @@
 #include "mount_protocol.hpp"
 #include "sfs_codec.hpp"
 
+#include <boost/capy/ex/recycling_memory_resource.hpp>
 #include <algorithm>
 #include <atomic>
 #include <cerrno>
@@ -17,6 +18,7 @@
 #include <list>
 #include <map>
 #include <memory>
+#include <memory_resource>
 #include <span>
 #include <mutex>
 #include <stdexcept>

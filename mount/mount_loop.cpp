@@ -56,12 +56,11 @@ bool mount_loop::rpc::connected() const { return !link->failed; }
 bool mount_loop::rpc::over_ssh() const { return link->peer.index() == 1; }
 
 void mount_loop::rpc::listen() {
-    auto reader = std::visit([](auto &peer) { return peer.listen(); }, link->peer);
     capy::run_async(link->loop.context.get_executor(), link->reader_stop.get_token(),
                     [this](auto) noexcept {
         link->failed = true;
         link->reader_done.release();
-    })(std::move(reader));
+    })(std::visit([](auto &peer) { return peer.listen(); }, link->peer));
     link->listening = true;
 }
 
