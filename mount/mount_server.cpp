@@ -182,18 +182,50 @@ struct rpc_server {
         return table;
     }
 
-    reply dispatch(sfs::op op, u32 id, input in) {
+    // serve awaits session changes before reusing the packet or accessing fids again.
+    // Only pinned reads and self-contained directory streams run independently.
+    auto disk_executor() {
+        if (!disk) disk.emplace(std::clamp<unsigned>(std::thread::hardware_concurrency(), 2, slots));
+        return disk->get_executor();
+    }
+
+    task<reply> filesystem(sfs::op op, input in) {
         using S = sfs_session;
         static constexpr auto table = handlers<
             &S::walk, &S::write, &S::statfs, &S::getattr, &S::setattr, &S::readlink, &S::resolve,
             &S::fsync, &S::lock, &S::mkdir, &S::renameat, &S::unlinkat, &S::match>();
 
+        auto handler = table[u8(op)];
+        require(handler != nullptr);
+        co_return (this->*handler)(in);
+    }
+
+    task<read_job> open(msg::openat request) {
+        co_return service.openat(request);
+    }
+
+    task<reply_stream> list(msg::readdir request) {
+        co_return service.readdir(request);
+    }
+
+    task<reply> clunk(sfs::fid handle) {
+        service.fids.clunk(handle);
+        co_return status();
+    }
+
+    task<std::pair<fio::dir, const selected_root *>> watch_directory(msg::watch request) {
+        auto [base, path] = request;
+        auto loc = service.fids.resolve(base, path);
+        co_return std::pair{fio::open_dir(loc.base, loc.name), loc.scope};
+    }
+
+    task<reply> dispatch(sfs::op op, u32 id, input in) {
         if (op == sfs::op::watch) {
             require(bool(monitor), code::unsupported);
-            auto [base, path] = in.decode<msg::watch>();
             require(streams.size() < watch_limit, code::failure);
-            auto loc = service.fids.resolve(base, path);
-            auto sub = std::make_shared<subscription>(monitor(fio::open_dir(loc.base, loc.name)), loc.scope);
+            auto [dir, scope] = co_await capy::run(disk_executor())(
+                watch_directory(in.decode<msg::watch>()));
+            auto sub = std::make_shared<subscription>(monitor(std::move(dir)), scope);
             streams.emplace(id, sub);
             capy::run_async(link.context.get_executor(), stop.get_token(),
                 [this, id, sub](std::exception_ptr error = {}) noexcept {
@@ -204,15 +236,13 @@ struct rpc_server {
                     }
                     sub->done.set();
                 })(publish(id, *sub));
-            return reply(sfs::result::subscribed);
+            co_return reply(sfs::result::subscribed);
         }
         if (op == sfs::op::mounted) {
             require(link.announce(in.decode<msg::mounted>().point));
-            return reply(sfs::result::extended);
+            co_return reply(sfs::result::extended);
         }
-        auto handler = table[u8(op)];
-        require(handler != nullptr);
-        return (this->*handler)(in);
+        co_return co_await capy::run(disk_executor())(filesystem(op, in));
     }
 
     std::stop_source stop;
@@ -269,6 +299,7 @@ struct rpc_server {
     // both disk work and queued replies to one 2 MiB window.
     static constexpr usize slots = (2 << 20) / transfer_block;
     opt<capy::thread_pool> disk;
+
     capy::async_mutex bulk_writer;
     static_assert(slots > 0 && slots <= 32);
     static constexpr u32 full = ~u32{} >> (32 - slots);
@@ -277,21 +308,23 @@ struct rpc_server {
     capy::async_event progress;
 
     static task<reply> disk_frame(read_job &job, bool compress, str storage) {
-        co_return read_reply(job, compress, std::move(storage));
+        auto out = read_reply(job, compress, std::move(storage));
+        job.file.reset();
+        co_return out;
     }
 
     static task<reply> disk_frame(reply_stream &stream, bool, str storage) {
-        co_return respond([&] { return stream(std::move(storage)); });
+        auto out = respond([&] { return stream(std::move(storage)); });
+        if (out.type() != u8(sfs::result::chunk)) stream = nullptr;
+        co_return out;
     }
 
     template<class Job>
     task<void> bulk(Job job, str &buffer, u32 id, sfs::op code) {
         [[maybe_unused]] usize sent{};
         for (;;) {
-            auto out = co_await capy::run(disk->get_executor())(disk_frame(job, snappy, std::move(buffer)));
+            auto out = co_await capy::run(disk_executor())(disk_frame(job, snappy, std::move(buffer)));
             const bool more = out.type() == u8(sfs::result::chunk);
-            if constexpr (std::same_as<Job, read_job>) job.file.reset();
-            else if (!more) job = nullptr;
             // Let metadata replies pass between directory chunks and completed reads.
             auto [ec] = co_await bulk_writer.lock();
             if (ec) throw std::system_error(ec);
@@ -319,7 +352,6 @@ struct rpc_server {
     }
 
     void submit(auto job, u32 id, sfs::op code) {
-        if (!disk) disk.emplace(std::clamp<unsigned>(std::thread::hardware_concurrency(), 2, slots));
         const auto index = std::countr_one(busy);
         launch(u32{1} << index)(bulk(std::move(job), buffers[index], id, code));
     }
@@ -436,14 +468,16 @@ struct rpc_server {
             try {
                 if (code == sfs::op::readdir) {
                     if (busy == full) co_await drain(slots - 1);
-                    submit(service.readdir(in.decode<msg::readdir>()), id, code);
+                    auto stream = co_await capy::run(disk_executor())(list(in.decode<msg::readdir>()));
+                    submit(std::move(stream), id, code);
                     continue;
                 }
                 if (code == sfs::op::read || code == sfs::op::openat) {
-                    auto job = code == sfs::op::read ? service.read(in.decode<msg::read>())
-                                                     : service.openat(in.decode<msg::openat>());
+                    auto job = code == sfs::op::read
+                        ? service.read(in.decode<msg::read>())
+                        : co_await capy::run(disk_executor())(open(in.decode<msg::openat>()));
                     job.range.count = std::min(job.range.count, transfer_block);
-                    if (job.range.count > 4096) {
+                    if (!job.opened || job.range.count) {
                         if (busy == full) co_await drain(slots - 1);
                         submit(std::move(job), id, code);
                         continue;
@@ -452,10 +486,9 @@ struct rpc_server {
                 } else if (code == sfs::op::clunk) {
                     const auto close = in.decode<msg::clunk>();
                     if (busy && service.tree.roots.contains(close.handle)) co_await drain();
-                    service.fids.clunk(close.handle);
-                    result = status();
+                    result = co_await capy::run(disk_executor())(clunk(close.handle));
                 } else {
-                    result = dispatch(code, id, in);
+                    result = co_await dispatch(code, id, in);
                 }
             } catch (failure e) {
                 result = status(e.code);

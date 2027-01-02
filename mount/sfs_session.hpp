@@ -116,7 +116,7 @@ struct directory {
     auto operator()() { return cursor.next(); }
 };
 
-// Resolve on the session executor. Disk workers only borrow the pinned object.
+// Pin the file before submitting a read so CLUNK can remove the binding.
 struct read_job {
     file_pin file;
     read_range range;
@@ -309,7 +309,7 @@ struct sfs_session {
         };
         if (auto entries = tree.children(request.base, request.path)) {
             auto prefix = request.path.empty() || request.path == "/" ? str("/") : str(request.path) + "/";
-            // Snapshot the grants on the session executor. Disk workers never borrow the tree.
+            // Snapshot grants before the stream starts running independently.
             vec<std::pair<str, fio::metadata>> children;
             children.reserve(entries->size());
             for (const auto &name : *entries) {

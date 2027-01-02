@@ -135,16 +135,17 @@ the stdio descriptors and inotify with epoll. The first change starts a 2 ms coa
 interval. On Windows, thread pool I/O callbacks wake the Capy coroutine when a directory
 read completes. Neither platform needs a timer for idle subscriptions.
 
-OPENAT first reads and ordinary READs use the same pinned file and range operation.
-Bulk reads and READDIR streams share eight slots, held through the last byte of each reply.
-Disk workers read and compress blocks or enumerate an owned directory cursor one frame at a time.
-The session snapshots virtual entries before sending work to the pool.
-Only one bulk writer at a time can enter the shared output queue,
-so lookups and notifications can pass the rest of a batch. Independent read opens,
-WALK, GETATTR and writes can pass pending disk reads. CLUNK unbinds a file immediately.
-Revoking an attachment drains all outstanding bulk work. Small reads, metadata operations
-and filesystem writes still run synchronously
-on the session executor and can delay other work on slow storage.
+The [exporter](../mount/mount_server.cpp) awaits filesystem requests on a shared disk pool.
+It processes session changes in wire order, so a slow write can delay the next request
+while the reactor continues sending replies and watch notifications. ATTACH and native
+watch registration still run on the reactor.
+
+READs of every size, OPENAT first reads and READDIR streams share eight slots, held through
+the last byte of each reply. Workers read and compress pinned files or enumerate an owned
+directory cursor one frame at a time. Virtual entries are copied before enumeration.
+Only one bulk writer enters the output queue at a time, so metadata and notifications can
+pass queued blocks. Writes can overlap pending reads. File CLUNK removes the binding while
+a pending read retains its pin. Revoking an attachment drains outstanding bulk work.
 
 See [mount verification](../BUILD.md#mount-verification) for real filesystem tests and
 [benchmarks](benchmark.md) for RPC and WinFsp measurements.
