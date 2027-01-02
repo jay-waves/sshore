@@ -177,7 +177,7 @@ struct rpc_server {
     reply dispatch(sfs::op op, u32 id, input in, reply_stream &stream) {
         using S = sfs_session;
         static constexpr auto table = handlers<
-            &S::walk, &S::write, &S::statfs, &S::getattr, &S::setattr,
+            &S::walk, &S::openat, &S::write, &S::statfs, &S::getattr, &S::setattr,
             &S::readdir, &S::fsync, &S::lock, &S::mkdir, &S::renameat, &S::unlinkat, &S::match>();
 
         if (op == sfs::op::watch) {
@@ -262,9 +262,8 @@ struct rpc_server {
     static constexpr usize slots = (2 << 20) / transfer_block;
     opt<capy::thread_pool> disk;
     capy::async_mutex bulk_writer;
-    // Only the executor changes the pinned fid. Reuse the buffer after the final write.
     struct read_slot {
-        sfs::fid pinned{};
+        file_pin file;
         str buffer;
     };
     arr<read_slot, slots> reads{};
@@ -275,9 +274,9 @@ struct rpc_server {
         co_return read_reply(file, request, version, std::move(storage));
     }
 
-    task<void> bulk(read_slot &slot, open_file &file, msg::read request, u32 id) {
+    task<void> bulk(read_slot &slot, msg::read request, u32 id) {
         // Stamp the grant on the session executor before a concurrent writer advances it.
-        auto work = disk_read(file, request, service.revision, std::move(slot.buffer));
+        auto work = disk_read(*slot.file, request, service.revision, std::move(slot.buffer));
         auto out = co_await capy::run(disk->get_executor())(std::move(work));
         // At most one bulk writer can queue at the shared output. A lookup
         // or notification can then pass the rest of a completed read batch.
@@ -297,18 +296,15 @@ struct rpc_server {
                 if (error && !stop.stop_requested()) failure_reason = error;
                 if (!slot || error) stop.request_stop();
                 if (slot) {
-                    slot->pinned = 0;
+                    slot->file.reset();
                     --active;
                     progress.set();
                 }
             })(std::move(work));
     }
 
-    task<void> drain(usize limit = 0, sfs::fid closing = 0) {
-        if (closing && service.tree.roots.contains(closing)) closing = 0;
+    task<void> drain(usize limit = 0) {
         while (active > limit) {
-            if (closing && std::ranges::find(reads, closing, &read_slot::pinned) == reads.end())
-                break;
             progress.clear();
             auto [ec] = co_await progress.wait();
             if (ec) throw std::system_error(ec);
@@ -420,29 +416,22 @@ struct rpc_server {
             try {
                 if (code == sfs::op::read) {
                     auto request = in.decode<msg::read>();
-                    // Resolve on the executor. Map insertion preserves references.
-                    // Any operation that can erase a binding must drain first.
-                    auto &file = service.fids.file_for(request.handle);
                     if (request.length > 4096) {
                         if (active == slots) co_await drain(slots - 1);
                         if (!disk) disk.emplace(std::clamp<unsigned>(std::thread::hardware_concurrency(), 2, slots));
-                        auto &slot = *std::ranges::find(reads, sfs::fid{}, &read_slot::pinned);
-                        slot.pinned = request.handle;
-                        launch(bulk(slot, file, request, id), &slot);
+                        auto &slot = *std::ranges::find(reads, file_pin{}, &read_slot::file);
+                        slot.file = service.fids.file_for(request.handle);
+                        launch(bulk(slot, request, id), &slot);
                         continue;
                     }
-                    result = read_reply(file, request, service.revision);
+                    result = read_reply(*service.fids.file_for(request.handle), request, service.revision);
                 } else if (code == sfs::op::clunk) {
                     const auto close = in.decode<msg::clunk>();
-                    if (active) co_await drain(0, close.handle);
+                    if (active && service.tree.roots.contains(close.handle)) co_await drain();
                     result = respond([&] {
                         service.fids.clunk(close.handle);
                         return status();
                     });
-                } else if (code == sfs::op::openat) {
-                    auto request = in.decode<msg::openat>();
-                    if (active && request.release) co_await drain(0, request.release);
-                    result = respond([&] { return service.openat(request); });
                 } else {
                     result = respond([&] { return dispatch(code, id, in, stream); });
                 }

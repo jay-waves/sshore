@@ -2,6 +2,7 @@
 
 #include "export_tree.hpp"
 #include <atomic>
+#include <memory>
 #include <variant>
 
 namespace ssho::export_server {
@@ -12,6 +13,8 @@ struct open_file {
     std::shared_ptr<fio::read_claim> claim;
     alignas(std::atomic_ref<u64>::required_alignment) u64 extent_hint{};
 };
+
+using file_pin = std::shared_ptr<open_file>;
 
 struct walked_path {
     fio::path_handle node;
@@ -30,10 +33,9 @@ class fid_table {
     export_tree &tree;
     struct binding {
         const selected_root *scope;
-        std::variant<node, open_file> object;
+        std::variant<node, file_pin> object;
     };
-    // Executor-only lookup. Bulk readers borrow stable element references
-    // across insertions. Drain them before CLUNK, revoke or piggyback close.
+    // Only the executor holds pins. Disk workers borrow from their slot.
     hash_map<sfs::fid, binding> refs;
 
     binding &find(sfs::fid id) {
@@ -54,8 +56,8 @@ public:
         refs.insert_or_assign(id, binding{scope, std::move(object)});
     }
 
-    open_file &file_for(sfs::fid id) {
-        auto file = std::get_if<open_file>(&find(id).object);
+    const file_pin &file_for(sfs::fid id) {
+        auto file = std::get_if<file_pin>(&find(id).object);
         require(file != nullptr, code::denied);
         return *file;
     }
@@ -63,7 +65,7 @@ public:
     fio::metadata stat(sfs::fid id) {
         auto &object = find(id).object;
         if (auto path = std::get_if<node>(&object)) return (*path)->node.stat();
-        auto &file = std::get<open_file>(object);
+        auto &file = *std::get<file_pin>(object);
         auto info = file.f.stat();
         std::atomic_ref(file.extent_hint).store(info.size, std::memory_order_relaxed);
         return info;
@@ -73,7 +75,7 @@ public:
         if (auto it = tree.roots.find(id); it != tree.roots.end()) return it->second.handle;
         auto &object = find(id).object;
         if (auto path = std::get_if<node>(&object)) return (*path)->node;
-        return std::get<open_file>(object).f;
+        return std::get<file_pin>(object)->f;
     }
 
     export_tree::location resolve(sfs::fid base, str_view name) {
@@ -167,7 +169,7 @@ public:
             return transient(fio::open_file(loc.base, loc.name, mode));
         }
         auto &object = find(id).object;
-        if (auto file = std::get_if<open_file>(&object)) return apply(file->f);
+        if (auto file = std::get_if<file_pin>(&object)) return apply((*file)->f);
         return transient(fio::reopen(std::get<node>(object)->node, mode));
     }
 
@@ -184,7 +186,9 @@ public:
     void close(sfs::fid id) {
         auto removed = refs.extract(id);
         require(!removed.empty(), code::failure);
-        if (auto file = std::get_if<open_file>(&removed.mapped().object)) file->f.close();
+        // Report native close errors when possible. A pending READ owns final release otherwise.
+        auto file = std::get_if<file_pin>(&removed.mapped().object);
+        if (file && file->use_count() == 1) (*file)->f.close();
     }
 
     void revoke(const selected_root &scope) {
@@ -194,8 +198,10 @@ public:
     std::shared_ptr<fio::read_claim> claim_for(const fio::file &f) {
         auto key = f.identity();
         for (const auto &[id, ref] : refs) {
-            auto item = std::get_if<open_file>(&ref.object);
-            if (item && item->claim->key == key && item->claim->owned()) return item->claim;
+            auto item = std::get_if<file_pin>(&ref.object);
+            if (!item) continue;
+            const auto &claim = (*item)->claim;
+            if (claim && claim->key == key && claim->owned()) return claim;
         }
         return std::make_shared<fio::read_claim>(key, f.writable());
     }

@@ -35,9 +35,9 @@ On the exporter, retire disk borrows before removing their fid or attachment.
   with a separate lifetime. A request arena cannot own its dirty flag.
 - Each [file operation](../mount/mount_file.cpp) reuses its request vector and compression
   scratch space across transfer windows. Their capacity is released when the call ends.
-- A bulk read slot pins one fid and owns reusable reply storage. The disk job borrows
-  the opened file. The slot becomes available after output completes or the job fails.
-  The fid table keeps sole authority to close the native handle.
+- The fid table and each bulk read slot share the opened file through a `file_pin`.
+  The disk worker borrows from the slot. Completion releases the pin on the executor
+  and leaves the reply buffer available for reuse. Rebinding the number cannot retarget a read.
 - Read windows track consumption per fid. Read-only inode attributes use attachment
   and qid.path. Closing a fid leaves shared attributes intact. Directory snapshots
   can outlive LRU eviction. These caches have
@@ -128,8 +128,9 @@ read completes. Neither platform needs a timer for idle subscriptions.
 Each bulk READ holds one of eight slots through the last byte of its reply. Disk workers
 read and compress blocks. Only one bulk writer at a time can enter the shared output queue,
 so lookups and notifications can pass the rest of a batch. Independent read opens,
-WALK, GETATTR and writes can pass pending disk reads. CLUNK waits for its fid.
-Revoking an attachment drains all outstanding reads. Small reads, metadata operations and filesystem writes still run synchronously
+WALK, GETATTR and writes can pass pending disk reads. CLUNK unbinds a file immediately.
+Revoking an attachment drains all outstanding reads. Small reads, metadata operations
+and filesystem writes still run synchronously
 on the session executor and can delay other work on slow storage.
 
 See [mount verification](../BUILD.md#mount-verification) for real filesystem tests and

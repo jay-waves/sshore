@@ -184,7 +184,7 @@ struct sfs_session {
                 return n && *n == extent ? base + usize(extent) : base;
             });
         }
-        fids.bind(request.newfid, loc.scope, open_file{std::move(f), std::move(claim), extent});
+        fids.bind(request.newfid, loc.scope, std::make_shared<open_file>(std::move(f), std::move(claim), extent));
         return out;
     }
 
@@ -260,7 +260,7 @@ struct sfs_session {
         auto type = lock_type(request.type);
         require(type <= lock_type::unlock && request.start <= INT64_MAX &&
                 request.length <= u64(INT64_MAX) - request.start);
-        auto &file = fids.file_for(request.handle).f;
+        auto &file = fids.file_for(request.handle)->f;
         if (type != lock_type::unlock)
             require(file.can(type == lock_type::shared ? fio::access::read : fio::access::write), code::denied);
         reply out(sfs::result::locked);
@@ -299,7 +299,7 @@ struct sfs_session {
     }
 
     void write(msg::write request) {
-        auto &item = fids.file_for(request.handle);
+        auto &item = *fids.file_for(request.handle);
         ++revision;
         item.f.write(request.offset, request.data.bytes);
     }
@@ -310,7 +310,7 @@ struct sfs_session {
         return export_fs::match_sha256(loc.base, loc.name, request.digest);
     }
 
-    void fsync(msg::fsync request) { fids.file_for(request.handle).f.sync(); }
+    void fsync(msg::fsync request) { fids.file_for(request.handle)->f.sync(); }
 
     reply_stream readdir(msg::readdir request) {
         auto encode = [](reply &out, const directory_entry &entry) {
