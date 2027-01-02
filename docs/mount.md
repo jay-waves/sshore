@@ -24,7 +24,13 @@ Core calls go from platform adapters to [file](../mount/mount_file.cpp),
 and [namespace](../mount/mount_namespace.cpp) operations, then through the session to
 [RPC](../mount/sfs_client.hpp) and I/O. The codec works on wire types and byte buffers. The cache owns
 values and numeric keys. It never owns an open file or the loop. The WinFsp metadata
-pool is an adapter exception that explicitly shares open handles among callers.
+pool shares metadata handles among callers. Concurrent misses WALK independently and
+publish at most one handle per path after checking the cache epoch.
+
+Each client file exclusively holds one stable record from the session. Explicit close
+returns the record and sends its numeric fid. Destruction hands the record to the
+batch CLUNK queue without allocating. Reusing storage never reuses a wire fid.
+The session retains storage up to the peak number of live and queued records.
 
 Workers and retained callbacks borrow session state. Stop workers, cancel and join
 the listener, then destroy subscription and cache state. Keep the loop alive until then.

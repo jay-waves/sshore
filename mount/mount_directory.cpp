@@ -18,10 +18,10 @@ mount_client::state::background_work::~background_work() {
 
 void mount_client::state::background_work::run(std::stop_token stop) {
     std::unique_lock lock(remote.fids.mutex);
-    while (remote.fids.ready.wait(lock, stop, [&] { return !remote.fids.retired.empty() || !directories.empty(); })) {
+    while (remote.fids.ready.wait(lock, stop, [&] { return remote.fids.retired || !directories.empty(); })) {
         if (stop.stop_requested())
             return;
-        if (!remote.fids.retired.empty()) {
+        if (remote.fids.retired) {
             lock.unlock();
             {
                 auto guard = remote.queue.acquire();
@@ -63,7 +63,7 @@ mount_client::list_result mount_client::opendir(const str &path, file &out) {
 }
 
 mount_client::list_result mount_client::file::list() {
-    if (!handle) return std::unexpected(-EBADF);
+    if (!pin) return std::unexpected(-EBADF);
     return impl->load_list({*this, {}});
 }
 
@@ -73,9 +73,9 @@ mount_client::list_result mount_client::state::load_list(name entry, std::stop_t
     if (stop.stop_requested()) return std::unexpected(-ECANCELED);
     if (!apply_changes()) return std::unexpected(-EIO);
 
-    const address target{entry.dir ? entry.dir->handle : 0, entry.path};
-    const str_view hint = entry.dir ? str_view(entry.dir->watch_path) : entry.path;
-    const auto key = entry.dir ? entry.dir->key() : inode_key{};
+    const address target{entry.dir ? entry.dir->pin->handle : 0, entry.path};
+    const str_view hint = entry.dir ? str_view(entry.dir->pin->watch_path) : entry.path;
+    const auto key = entry.dir ? entry.dir->pin->key() : inode_key{};
     auto subscription = watches.prepare(hint);
     const auto epoch = cache.generation;
     const bool cacheable = !mounts.writable && !hint.empty();
@@ -106,9 +106,9 @@ int mount_client::check_empty(const str &path) {
 }
 
 int mount_client::file::check_empty() {
-    if (!handle) return -EBADF;
+    if (!pin) return -EBADF;
     auto guard = impl->queue.acquire();
-    return impl->read_directory(guard, {handle, {}}, nullptr, {}, {});
+    return impl->read_directory(guard, {pin->handle, {}}, nullptr, {}, {});
 }
 
 bool mount_client::state::read_entries(response &r, listing *items, std::stop_token stop) {
@@ -192,7 +192,7 @@ int mount_client::state::walk(name entry, file &out, attrs *walked, listing *ite
         if (!info) return -EOPNOTSUPP;
         return info->directory ? list_error : -ENOTDIR;
     }
-    const auto scope = entry.dir ? entry.dir->scope : base;
+    const auto scope = entry.dir ? entry.dir->pin->scope : base;
     if (epoch != cache.generation && !mounts.has_scope(scope)) return -ENOENT;
     const auto hint = info->directory && !entry.dir ? entry.path : parent;
     bind_file(out, id, scope, hint, *info, epoch);

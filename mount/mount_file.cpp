@@ -14,7 +14,7 @@ int mount_client::open(name entry, file &out, int flags, unsigned mode, attrs *o
     auto resolved = impl->resolve_name(entry);
     if (!resolved) return resolved.error();
     auto target = *resolved;
-    const auto scope = entry.dir ? entry.dir->scope : target.base;
+    const auto scope = entry.dir ? entry.dir->pin->scope : target.base;
     const auto parent = entry.dir ? str_view{} : mount_parent(entry.path);
     auto subscription = impl->watches.prepare(parent);
     const auto epoch = impl->cache.generation;
@@ -54,8 +54,8 @@ int mount_client::open(name entry, file &out, int flags, unsigned mode, attrs *o
     impl->bind_file(out, id, scope, parent, *info, epoch);
     if (!bytes.empty() && epoch == impl->cache.generation) {
         if (!impl->mounts.writable) {
-            impl->cache.reads.publish(id, 0, std::move(bytes), {}, {}, out.watch_path);
-            out.inline_read = true;
+            impl->cache.reads.publish(id, 0, std::move(bytes), {}, {}, out.pin->watch_path);
+            out.pin->inline_read = true;
         } else if (impl->cache.accept_grant(version) && steady_clock::now() < expiry) {
             impl->cache.reads.publish(id, 0, std::move(bytes), 0, expiry);
         }
@@ -65,83 +65,83 @@ int mount_client::open(name entry, file &out, int flags, unsigned mode, attrs *o
 }
 
 int mount_client::file::sync() {
-    if (!handle) return -EBADF;
+    if (!pin) return -EBADF;
     auto guard = impl->queue.acquire();
-    return impl->call(msg::fsync{handle}, {}, &guard);
+    return impl->call(msg::fsync{pin->handle}, {}, &guard);
 }
 
 mount_client::file::file(file &&other) noexcept
-    : impl(other.impl), handle(std::exchange(other.handle, 0)), scope(other.scope), identity(other.identity),
-      watch_path(std::move(other.watch_path)), inline_read(other.inline_read) {}
+    : impl(other.impl), pin(std::exchange(other.pin, nullptr)) {}
 
-mount_client::file::~file() {
-    if (handle) impl->fids.retire({handle, inline_read ? scope : 0});
+qid mount_client::file::id() const { return pin ? pin->identity : qid{}; }
+
+bool mount_client::file::same_object(const file &other) const {
+    return pin && other.pin && impl == other.impl && pin->key() == other.pin->key();
 }
 
-void fid_lifetime::retire(closing item) {
+mount_client::file::~file() {
+    if (pin) impl->fids.retire(pin);
+}
+
+void fid_lifetime::retire(fid_record *item) {
     {
         std::lock_guard lock(mutex);
-        retired.push_back(item);
+        item->next = std::exchange(retired, item);
     }
     ready.notify_one();
 }
 
-void fid_lifetime::reserve() {
-    // Reserve one retirement slot per live file. Destruction must not allocate.
-    std::lock_guard lock(mutex);
-    if (live == retired.capacity()) retired.reserve(2 * (live + 1));
-}
-
 int mount_client::file::close() {
-    if (!handle) return 0;
+    if (!pin) return 0;
     auto guard = impl->queue.acquire();
-    const auto id = std::exchange(handle, 0);
-    if (!impl->release({id, inline_read ? scope : 0})) return 0;
-    return impl->call(msg::clunk{id}, {}, &guard);
+    const auto id = impl->release(std::exchange(pin, nullptr));
+    return id ? impl->call(msg::clunk{id}, {}, &guard) : 0;
 }
 
 void mount_client::state::bind_file(file &out, file_id id, file_id scope, str_view parent,
                                     const attrs &info, u64 epoch) {
-    fids.reserve();
-    out.watch_path = mounts.writable ? str_view{} : parent;
-    ++fids.live;
+    auto &slot = fids.available ? *std::exchange(fids.available, fids.available->next)
+                                : fids.storage.emplace_back();
+    slot.handle = id;
+    slot.scope = scope;
+    slot.identity = info.id;
+    slot.inline_read = false;
+    slot.next = nullptr;
     out.impl = this;
-    out.handle = id;
-    out.scope = scope;
-    out.identity = info.id;
-    out.inline_read = false;
-    if (!mounts.writable && epoch == cache.generation)
-        cache.metadata.remember_inode(out.key(), info, out.watch_path);
+    out.pin = &slot;
+    if (mounts.writable) return;
+    slot.watch_path = parent;
+    if (epoch == cache.generation) cache.metadata.remember_inode(slot.key(), info, parent);
 }
 
 void mount_client::state::drain_retired(session_queue::lease &guard) {
     vec<request> transfers;
     const auto limit = rpc.over_ssh() ? sfs::window : 8u;
-    std::unique_lock lock(fids.mutex);
-    auto &retired = fids.retired;
-    while (!retired.empty()) {
+    fid_record *retired;
+    {
+        std::lock_guard lock(fids.mutex);
+        retired = std::exchange(fids.retired, nullptr);
+    }
+    while (retired) {
         transfers.clear();
-        while (!retired.empty() && transfers.size() < limit) {
-            const auto item = retired.back();
-            retired.pop_back();
-            if (release(item)) transfers.emplace_back(msg::clunk{item.id});
+        while (retired && transfers.size() < limit) {
+            if (auto id = release(std::exchange(retired, retired->next)))
+                transfers.emplace_back(msg::clunk{id});
         }
-        lock.unlock();
         if (!transfers.empty())
             exchange(transfers, [](u32, response &r) { (void)status(r); }, &guard);
-        lock.lock();
     }
 }
 
-// Return whether a standalone CLUNK is needed. Inline reads piggyback on OPENAT.
-bool mount_client::state::release(fid_lifetime::closing item) {
-    --fids.live;
-    cache.reads.forget(item.id);
-    if (item.defer_scope && !fids.pending_close && mounts.has_scope(item.defer_scope)) {
-        fids.pending_close = item.id;
-        return false;
-    }
-    return true;
+// Copy the wire id before returning the slot. CLUNK can outlive its local record.
+file_id mount_client::state::release(fid_record *item) {
+    const auto id = item->handle;
+    cache.reads.forget(id);
+    const bool defer = item->inline_read && !fids.pending_close && mounts.has_scope(item->scope);
+    item->next = std::exchange(fids.available, item);
+    if (!defer) return id;
+    fids.pending_close = id;
+    return 0;
 }
 
 namespace {
@@ -171,8 +171,8 @@ struct read_prefix {
 // One scratch area per filesystem call. Reuse capacity across windows, never
 // across concurrent operations. Frames die after the router drops their tags.
 struct mount_client::state::transfer {
-    const mount_client::file &object;
-    state &session = *object.impl;
+    state &session;
+    const fid_record &object;
     vec<request> batch;
     str encoded_write;
 
@@ -263,10 +263,10 @@ auto mount_client::state::transfer::window(u64 offset, span<Byte> data,
 }
 
 int mount_client::file::write(u64 offset, const char *data, size_t size) {
-    if (!handle) return -EBADF;
+    if (!pin) return -EBADF;
     if (!impl->mounts.writable)
         return -EROFS;
-    state::transfer io{*this};
+    state::transfer io{*impl, *pin};
     size_t done = 0;
     while (done < size) {
         auto guard = impl->queue.acquire(true);
@@ -281,20 +281,20 @@ int mount_client::file::write(u64 offset, const char *data, size_t size) {
 }
 
 int mount_client::file::read(u64 offset, char *out, size_t size) {
-    if (!handle) return -EBADF;
+    if (!pin) return -EBADF;
     auto guard = impl->queue.acquire(size > 4096);
     if (!impl->apply_changes())
         return -EIO;
     const auto epoch = impl->cache.generation;
     vec<char> ahead;
     const auto requested = size;
-    if (impl->cache.reads.copy(handle, offset, {out, size}))
+    if (impl->cache.reads.copy(pin->handle, offset, {out, size}))
         return static_cast<int>(size);
-    size = impl->cache.reads.read_size(handle, offset, requested);
-    if (impl->mounts.writable) impl->cache.reads.forget(handle);
+    size = impl->cache.reads.read_size(pin->handle, offset, requested);
+    if (impl->mounts.writable) impl->cache.reads.forget(pin->handle);
     if (size > requested) ahead = impl->cache.reads.take_buffer(size);
     auto *dst = ahead.empty() ? out : ahead.data();
-    state::transfer io{*this};
+    state::transfer io{*impl, *pin};
     size_t done = 0;
     const auto expiry = steady_clock::now() + read_lease;
     const bool leased = impl->mounts.leases && requested <= read_limit;
@@ -325,13 +325,13 @@ int mount_client::file::read(u64 offset, char *out, size_t size) {
         std::copy_n(dst, delivered, out);
         if (publish) {
             ahead.resize(done);
-            impl->cache.reads.publish(handle, offset, std::move(ahead), impl->mounts.writable ? opt<size_t>(delivered) : std::nullopt, expiry, watch_path);
+            impl->cache.reads.publish(pin->handle, offset, std::move(ahead), impl->mounts.writable ? opt<size_t>(delivered) : std::nullopt, expiry, pin->watch_path);
         }
         return static_cast<int>(delivered);
     }
     if (publish) {
-        if (impl->mounts.writable) impl->cache.reads.observe(handle, offset, done);
-        else impl->cache.reads.remember(handle, offset, {out, done}, watch_path);
+        if (impl->mounts.writable) impl->cache.reads.observe(pin->handle, offset, done);
+        else impl->cache.reads.remember(pin->handle, offset, {out, done}, pin->watch_path);
     }
     return static_cast<int>(done);
 }

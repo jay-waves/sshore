@@ -28,21 +28,21 @@ int mount_client::stat(str_view path, attrs &info) {
 }
 
 int mount_client::file::stat(attrs &info) {
-    if (!handle) return -EBADF;
+    if (!pin) return -EBADF;
     auto guard = impl->queue.acquire();
     if (!impl->apply_changes()) return -EIO;
-    if (auto hit = impl->mounts.writable ? nullptr : impl->cache.metadata.inode(key())) {
+    if (auto hit = impl->mounts.writable ? nullptr : impl->cache.metadata.inode(pin->key())) {
         info = *hit;
         return 0;
     }
-    auto subscription = impl->watches.prepare(watch_path);
+    auto subscription = impl->watches.prepare(pin->watch_path);
     const auto epoch = impl->cache.generation;
     opt<attrs> value;
-    int rc = impl->call(std::move(subscription), msg::getattr{handle, {}, u8(sfs::view::link)},
+    int rc = impl->call(std::move(subscription), msg::getattr{pin->handle, {}, u8(sfs::view::link)},
                         [&](u32, response &r) { value = describe(r); }, &guard);
     if (rc) return rc;
-    if (!value || value->id.path != identity.path) return -EIO;
-    if (!impl->mounts.writable && epoch == impl->cache.generation) impl->cache.metadata.remember_inode(key(), *value, watch_path);
+    if (!value || value->id.path != pin->identity.path) return -EIO;
+    if (!impl->mounts.writable && epoch == impl->cache.generation) impl->cache.metadata.remember_inode(pin->key(), *value, pin->watch_path);
     info = *value;
     return 0;
 }
@@ -86,10 +86,10 @@ int mount_client::space(filesystem_space &out) {
 }
 
 int mount_client::file::try_lock(lock_type type, u64 start, u64 length) {
-    if (!handle) return -EBADF;
+    if (!pin) return -EBADF;
     auto guard = impl->queue.acquire();
     bool blocked{};
-    int rc = impl->call(msg::lock{handle, u8(type), start, length}, [&](u32, response &r) {
+    int rc = impl->call(msg::lock{pin->handle, u8(type), start, length}, [&](u32, response &r) {
         blocked = r.number<u8>() != 0;
     }, &guard);
     return rc ? rc : blocked ? -EAGAIN : 0;
@@ -100,7 +100,7 @@ int mount_client::setattr(str_view path, attribute_update change, attrs *updated
 }
 
 int mount_client::file::setattr(attribute_update change, attrs *updated) {
-    return handle ? impl->update_attributes({handle, {}}, change, updated) : -EBADF;
+    return pin ? impl->update_attributes({pin->handle, {}}, change, updated) : -EBADF;
 }
 
 int mount_client::state::update_attributes(address object, attribute_update change, attrs *updated) {

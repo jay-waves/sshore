@@ -13,6 +13,7 @@
 #include <chrono>
 #include <condition_variable>
 #include <cstring>
+#include <deque>
 #include <functional>
 #include <list>
 #include <map>
@@ -129,18 +130,26 @@ public:
     void acknowledge(opening &, mount_loop::rpc &, u32 tag, response &);
     void finish(opening &);
 };
-// Session admission protects allocation and explicit close. The work mutex
-// protects only the retirement queue and its shared prefetch wakeup.
+struct fid_record {
+    file_id handle, scope;
+    qid identity;
+    str watch_path;
+    bool inline_read{};
+    fid_record *next{};
+    inode_key key() const { return {scope, identity.path}; }
+};
+
+// Stable storage. Session admission protects reuse. Only destructor handoff
+// and the shared prefetch wakeup need the work mutex.
 struct fid_lifetime {
     file_id next{1}, pending_close{};
-    usize live{};
+    std::deque<fid_record> storage;
+    fid_record *available{};
     std::mutex mutex;
     std::condition_variable_any ready;
-    struct closing { file_id id, defer_scope; };
-    vec<closing> retired;
+    fid_record *retired{};
 
-    void reserve();
-    void retire(closing);
+    void retire(fid_record *);
 };
 } // namespace mount_detail
 
@@ -166,7 +175,7 @@ struct mount_client::state {
     mount_detail::subscriptions watches{mounts, cache};
     mount_detail::fid_lifetime fids;
     void bind_file(file &, file_id, file_id scope, str_view parent, const attrs &, u64 epoch);
-    bool release(mount_detail::fid_lifetime::closing);
+    file_id release(mount_detail::fid_record *);
     void drain_retired(session_queue::lease &);
     int exchange(std::span<sfs::request>, const callback &, session_queue::lease * = nullptr);
     int call(sfs::request, const callback & = {}, session_queue::lease * = nullptr);
@@ -182,10 +191,10 @@ struct mount_client::state {
     using address = mount_detail::address;
     expected<address, int> resolve_name(name entry) const {
         if (!entry.dir) return mounts.locate(entry.path);
-        if (!entry.dir->handle) return std::unexpected(-EBADF);
+        if (!entry.dir->pin) return std::unexpected(-EBADF);
         if (entry.dir->impl != this) return std::unexpected(-EXDEV);
         if (entry.path.starts_with('/')) return std::unexpected(-EINVAL);
-        return address{entry.dir->handle, entry.path};
+        return address{entry.dir->pin->handle, entry.path};
     }
     address route(address target) const { return target.base ? target : mounts.locate(target.path); }
     int update_attributes(address, attribute_update, attrs *);

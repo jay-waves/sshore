@@ -107,14 +107,19 @@ class metadata_pool {
             lock.unlock();
             return out->stat(info);
         }
+        lock.unlock();
         auto file = std::make_shared<mount_client::file>();
-        if (int rc = remote.walk(path, *file, &info))
-            return rc;
+        if (int rc = remote.walk(path, *file, &info)) return rc;
         out = std::move(file);
-        if (!info.directory && entries.size() < 64) {
+        if (info.directory || remote.metadata_epoch() != current) return 0;
+
+        // A concurrent miss owns its own fid. Only one result joins the pool.
+        lock.lock();
+        if (epoch == current && entries.size() < 64 &&
+            std::ranges::find(entries, path, &item::path) == entries.end()) {
             if (!timer.joinable())
                 timer = std::jthread([this](std::stop_token stop) { expire(stop); });
-            entries.push_back({path, out, now + std::chrono::seconds(5)});
+            entries.push_back({path, out, steady_clock::now() + std::chrono::seconds(5)});
             if (entries.size() == 1) changed.notify_one();
         }
         return 0;

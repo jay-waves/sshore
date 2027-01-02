@@ -9,6 +9,7 @@
 namespace ssho {
 class ssh_channel_stream;
 class mount_loop;
+namespace mount_detail { struct fid_record; }
 
 class mount_client {
     struct state;
@@ -23,21 +24,15 @@ public:
         friend class mount_client;
         friend struct state;
         state *impl{};
-        u64 handle{}, scope{};
-        qid identity{};
-        str watch_path;
-        bool inline_read{};
-        std::pair<u64, u64> key() const { return {scope, identity.path}; }
+        mount_detail::fid_record *pin{};
 
     public:
         file() = default;
         file(file &&) noexcept;
         ~file();
-        explicit operator bool() const { return handle != 0; }
-        qid id() const { return identity; }
-        bool same_object(const file &other) const {
-            return handle && other.handle && impl == other.impl && key() == other.key();
-        }
+        explicit operator bool() const { return pin != nullptr; }
+        qid id() const;
+        bool same_object(const file &) const;
         int stat(attrs &);
         list_result list();
         int check_empty();
