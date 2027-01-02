@@ -1,36 +1,50 @@
 #include "mount_session.hpp"
+#include <boost/capy/ex/run_async.hpp>
 
 namespace ssho {
 using namespace mount_detail;
 
-mount_client::state::background_work::background_work(state &owner) : remote(owner), workers(4) {
-    for (auto &worker : workers)
-        worker = std::jthread([this](std::stop_token stop) { run(stop); });
-}
-
 mount_client::state::background_work::~background_work() {
     directories.cancel();
-    for (auto &worker : workers)
-        worker.request_stop();
-    for (auto &worker : workers)
-        worker.join();
+    pool.join();
 }
 
-void mount_client::state::background_work::run(std::stop_token stop) {
+void mount_client::state::background_work::schedule(const str &path, const listing &items) {
     std::unique_lock lock(mutex);
-    while (ready.wait(lock, stop, [&] { return !directories.empty(); })) {
-        if (stop.stop_requested())
-            return;
+    directories.schedule(path, items);
+    // Reserve consumers before dispatch. Capy may run them inline on a pool thread.
+    const auto count = std::min(concurrency - active, unsigned(directories.size()));
+    active += count;
+    lock.unlock();
+    for (unsigned i = 0; i < count; ++i) {
+        try {
+            capy::run_async(pool.get_executor())(drain());
+        } catch (const std::exception &) {
+            lock.lock();
+            active -= count - i;
+            return; // Prefetch admission must not fail a foreground listing.
+        }
+    }
+}
+
+task<void> mount_client::state::background_work::drain() {
+    std::unique_lock lock(mutex);
+    while (!directories.empty()) {
         auto [path, token] = directories.take();
+        if (token.stop_requested()) break;
         lock.unlock();
         try {
+            // load_list still waits for RPC completion. Keep it off the reactor.
             (void)remote.load_list(path, token);
         } catch (const std::exception &) {
             // A speculative failure must not terminate the mount.
         }
         lock.lock();
     }
+    --active;
+    co_return;
 }
+
 void mount_client::start_prefetch() {
     impl->background = std::make_unique<state::background_work>(*impl);
 }
@@ -88,9 +102,7 @@ mount_client::list_result mount_client::state::load_list(name entry, std::stop_t
     if (!speculative && !hint.empty() && background) {
         str path(hint);
         guard.unlock();
-        std::lock_guard lock(background->mutex);
-        background->directories.schedule(path, *items);
-        background->ready.notify_all();
+        background->schedule(path, *items);
     }
     return items;
 }

@@ -8,11 +8,11 @@
 #include "sfs_codec.hpp"
 
 #include <boost/capy/ex/recycling_memory_resource.hpp>
+#include <boost/capy/ex/thread_pool.hpp>
 #include <algorithm>
 #include <atomic>
 #include <cerrno>
 #include <chrono>
-#include <condition_variable>
 #include <cstring>
 #include <functional>
 #include <list>
@@ -22,7 +22,7 @@
 #include <span>
 #include <mutex>
 #include <stdexcept>
-#include <thread>
+#include <stop_token>
 #include <type_traits>
 
 namespace ssho {
@@ -140,16 +140,20 @@ struct mount_client::state {
     using session_queue = mount_detail::session_queue;
     using file_id = mount_detail::file_id;
     struct transfer;
-    struct background_work {
+    class background_work {
+        static constexpr unsigned concurrency = 4;
         state &remote;
+        capy::thread_pool pool{concurrency};
         std::mutex mutex;
-        std::condition_variable_any ready;
         directory_prefetch directories;
-        vec<std::jthread> workers;
+        unsigned active{};
 
-        explicit background_work(state &);
+        task<void> drain();
+
+    public:
+        explicit background_work(state &owner) : remote(owner) {}
         ~background_work();
-        void run(std::stop_token);
+        void schedule(const str &path, const listing &items);
     };
     using callback = std::function<void(u32, sfs::response &)>;
 

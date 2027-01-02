@@ -167,7 +167,8 @@ WinFsp metadata opens own independent walked fids. FUSE walks each real director
 before listing its fid. Only virtual grant ancestors need path-based enumeration.
 
 Mounts [prefetch](../mount/mount_directory.cpp) up to ten visible subdirectories.
-Four workers share the session queue and yield to foreground requests. Larger directories
+Up to four tasks on the session's Capy thread pool drain the latest batch. They yield to
+foreground requests at the session queue and wait for RPCs off the reactor. Larger directories
 only prefetch children visited in the last 30 days. Direct daemon mounts keep hashed visits
 in the user's cache by account, SSH destination, user and export root. Reverse mounts use
 session history.

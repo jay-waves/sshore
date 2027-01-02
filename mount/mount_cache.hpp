@@ -444,6 +444,7 @@ class directory_prefetch {
 
 public:
     bool empty() const { return pending.empty(); }
+    usize size() const { return pending.size(); }
     void cancel() { batch.request_stop(); }
     std::pair<str, std::stop_token> take() {
         auto path = std::move(pending.back());
