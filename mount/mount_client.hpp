@@ -4,6 +4,7 @@
 #include "mount_types.hpp"
 #include <map>
 #include <stop_token>
+#include <utility>
 
 namespace ssho {
 class ssh_channel_stream;
@@ -24,6 +25,9 @@ public:
         state *impl{};
         u64 handle{}, scope{};
         qid identity{};
+        str watch_path;
+        bool inline_read{};
+        std::pair<u64, u64> key() const { return {scope, identity.path}; }
 
     public:
         file() = default;
@@ -32,8 +36,7 @@ public:
         explicit operator bool() const { return handle != 0; }
         qid id() const { return identity; }
         bool same_object(const file &other) const {
-            return handle && other.handle && impl == other.impl && scope == other.scope &&
-                   identity.path == other.identity.path;
+            return handle && other.handle && impl == other.impl && key() == other.key();
         }
         int stat(attrs &);
         list_result list();

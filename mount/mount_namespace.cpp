@@ -71,7 +71,6 @@ bool mount_client::detach(str_view key) {
     auto guard = impl->queue.acquire();
     auto it = impl->mounts.roots.find(key);
     if (it == impl->mounts.roots.end() || impl->mounts.roots.size() == 1) return false;
-    impl->fids.inline_file = 0;
     if (auto pending = std::exchange(impl->fids.pending_close, 0))
         impl->call(msg::clunk{pending});
     if (impl->call(msg::clunk{it->second.id})) return false;

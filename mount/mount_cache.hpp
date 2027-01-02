@@ -30,6 +30,7 @@ class read_cache {
     static constexpr size_t limit = read_limit;
     struct window {
         Handle owner{};
+        str watch;
         u64 start{};
         vec<char> bytes;
         steady_clock::time_point expires;
@@ -42,6 +43,7 @@ class read_cache {
                    steady_clock::time_point expires = {}) {
         auto &block = windows[next++ % windows.size()];
         block.owner = owner;
+        block.watch.clear();
         block.start = offset;
         block.consumed = consumed;
         // External writers bypass local invalidation. Bound the lifetime of
@@ -53,7 +55,7 @@ class read_cache {
   public:
     bool copy(Handle owner, u64 offset, std::span<char> out) {
         const auto now = steady_clock::now();
-        for (auto &[file, start, bytes, expires, consumed] : windows) {
+        for (auto &[file, watch, start, bytes, expires, consumed] : windows) {
             if (file != owner || offset < start || now >= expires)
                 continue;
             const auto delta = offset - start;
@@ -70,7 +72,7 @@ class read_cache {
     size_t read_size(Handle owner, u64 offset, size_t requested) const {
         if (requested < 4096 || requested >= limit) return requested;
         const auto now = steady_clock::now();
-        for (const auto &[file, start, bytes, expires, consumed] : windows) {
+        for (const auto &[file, watch, start, bytes, expires, consumed] : windows) {
             const auto length = consumed.value_or(bytes.size());
             if (file != owner || now >= expires || offset <= start || offset - start != length)
                 continue;
@@ -83,10 +85,12 @@ class read_cache {
         return requested;
     }
 
-    void remember(Handle owner, u64 offset, std::span<const char> data) {
+    void remember(Handle owner, u64 offset, std::span<const char> data, str_view watch = {}) {
         if (data.empty() || data.size() > limit)
             return;
-        insert(owner, offset).bytes.assign(data.begin(), data.end());
+        auto &block = insert(owner, offset);
+        block.watch = watch;
+        block.bytes.assign(data.begin(), data.end());
     }
 
     // Keep the in-flight buffer private even if a short read yields the session.
@@ -99,9 +103,11 @@ class read_cache {
     }
 
     void publish(Handle owner, u64 offset, vec<char> bytes, opt<size_t> consumed = {},
-                 steady_clock::time_point expires = steady_clock::now() + read_lease) {
+                 steady_clock::time_point expires = steady_clock::now() + read_lease, str_view watch = {}) {
         if (consumed) forget(owner);
-        insert(owner, offset, consumed, expires).bytes = std::move(bytes);
+        auto &block = insert(owner, offset, consumed, expires);
+        block.watch = watch;
+        block.bytes = std::move(bytes);
     }
 
     void observe(Handle owner, u64 offset, size_t delivered) {
@@ -112,6 +118,11 @@ class read_cache {
 
     void clear() {
         for (auto &block : windows) block.owner = {};
+    }
+
+    void invalidate(str_view dir) {
+        for (auto &block : windows)
+            if (mount_subtree(dir, block.watch)) block.owner = {};
     }
 
     void forget(Handle owner) {
@@ -212,9 +223,8 @@ class metadata_cache {
     void invalidate(str_view dir, bool include_parent = true) {
         for (auto it = recent.begin(); it != recent.end();) {
             auto item = it++;
-            if (dir.empty() || ((item->entries || !item->key.first) &&
-                (mount_subtree(dir, item->path) ||
-                 (include_parent && item->entries && item->path == mount_parent(dir)))))
+            if (item->path.empty() || mount_subtree(dir, item->path) ||
+                (include_parent && item->entries && item->path == mount_parent(dir)))
                 erase(item);
         }
     }
@@ -246,8 +256,11 @@ class metadata_cache {
         return item ? &*item->info : nullptr;
     }
 
-    void remember_inode(inode_key key, attrs info) {
-        insert({}, key, info, {}, steady_clock::now());
+    void remember_inode(inode_key key, attrs info, str_view watch = {}) {
+        // A shared inode reached through different parents must observe either WATCH.
+        if (auto it = inodes.find(key); it != inodes.end() && it->second->path != watch)
+            watch = {};
+        insert(watch, key, info, {}, steady_clock::now());
     }
 
     void forget(inode_key key) {
@@ -258,34 +271,15 @@ class metadata_cache {
 // Only the caller holding session admission publishes or invalidates cached data.
 struct mount_cache {
     metadata_cache metadata;
-    struct watched_file { inode_key key; str watch_path; };
-    hash_map<u64, watched_file> watched_files;
     u64 generation{}, read_version{};
     filesystem_space volume{};
     steady_clock::time_point volume_expires{};
     read_cache<u64> reads;
 
-    void bind(u64 id, inode_key key, str_view parent, const attrs &info, u64 epoch) {
-        if (epoch == generation) metadata.remember_inode(key, info);
-        else metadata.forget(key);
-        watched_files.emplace(id, watched_file{key, str(parent)});
-    }
-
-    void forget(u64 handle) {
-        // Closing one fid must not evict attributes shared by another open of this qid.
-        watched_files.erase(handle);
-        reads.forget(handle);
-    }
-
     void invalidate(str_view wire, bool include_parent = true) {
         ++generation;
         metadata.invalidate(wire, include_parent);
-        for (const auto &[fid, binding] : watched_files) {
-            if (mount_subtree(wire, binding.watch_path)) {
-                reads.forget(fid);
-                metadata.forget(binding.key);
-            }
-        }
+        reads.invalidate(wire);
         volume_expires = {};
     }
 

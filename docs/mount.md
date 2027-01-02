@@ -9,6 +9,7 @@ exchange messages only. Neither can retain an object in the other process.
 | --- | --- | --- |
 | Mount worker | [loop](../mount/mount_loop.hpp), client and adapter lifetime | SSH channel and context supplied by the launcher |
 | FUSE or WinFsp open | [file](../mount/mount_client.hpp) and/or immutable directory snapshot | client until close |
+| [Client file](../mount/mount_file.cpp) | fid, attachment, qid, WATCH hint and inline close eligibility | session |
 | [Client session](../mount/mount_session.hpp) | attachments, cache, subscriptions, RPC client, background workers | loop and transport |
 | [Subscriptions](../mount/mount_session.cpp) | directory LRU and dirty flags | attachment routing and cache |
 | [RPC client](../mount/mount_loop.cpp) | tag router, pipe adapter, WATCH listener | batch and callback until completion |
@@ -38,6 +39,9 @@ On the exporter, CLUNK drops the binding. Root revocation waits for outstanding 
 - The fid table and each bulk READ coroutine share the opened file through a `file_pin`.
   The coroutine releases its pin when disk work finishes. Only the reply buffer stays
   reserved through output. Rebinding the number cannot retarget a read.
+- READ, GETATTR and READDIR take identity directly from the open file. Its WATCH hint
+  only selects subscriptions and cache invalidation. Each cached value retains its own
+  invalidation path so callbacks never walk a table of open files.
 - Read windows track consumption per fid. Read-only inode attributes use attachment
   and qid.path. Closing a fid leaves shared attributes intact. Directory snapshots
   can outlive LRU eviction. These caches have

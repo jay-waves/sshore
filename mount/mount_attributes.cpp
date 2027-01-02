@@ -31,21 +31,18 @@ int mount_client::file::stat(attrs &info) {
     if (!handle) return -EBADF;
     auto guard = impl->queue.acquire();
     if (!impl->apply_changes()) return -EIO;
-    const inode_key key{scope, identity.path};
-    if (auto hit = impl->mounts.writable ? nullptr : impl->cache.metadata.inode(key)) {
+    if (auto hit = impl->mounts.writable ? nullptr : impl->cache.metadata.inode(key())) {
         info = *hit;
         return 0;
     }
-    opt<request> subscription;
-    if (auto it = impl->cache.watched_files.find(handle); it != impl->cache.watched_files.end())
-        subscription = impl->watches.prepare(it->second.watch_path);
+    auto subscription = impl->watches.prepare(watch_path);
     const auto epoch = impl->cache.generation;
     opt<attrs> value;
     int rc = impl->call(std::move(subscription), msg::getattr{handle, {}, u8(sfs::view::link)},
                         [&](u32, response &r) { value = describe(r); }, &guard);
     if (rc) return rc;
     if (!value || value->id.path != identity.path) return -EIO;
-    if (!impl->mounts.writable && epoch == impl->cache.generation) impl->cache.metadata.remember_inode(key, *value);
+    if (!impl->mounts.writable && epoch == impl->cache.generation) impl->cache.metadata.remember_inode(key(), *value, watch_path);
     info = *value;
     return 0;
 }

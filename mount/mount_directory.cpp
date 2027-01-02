@@ -33,7 +33,7 @@ void mount_client::state::background_work::run(std::stop_token stop) {
         auto [path, token] = directories.take();
         lock.unlock();
         try {
-            (void)remote.load_list({0, path}, token);
+            (void)remote.load_list(path, token);
         } catch (const std::exception &) {
             // A speculative failure must not terminate the mount.
         }
@@ -49,7 +49,7 @@ void mount_client::stop_prefetch() {
 }
 
 mount_client::list_result mount_client::list(const str &path) {
-    return impl->load_list({0, path});
+    return impl->load_list(path);
 }
 
 mount_client::list_result mount_client::opendir(const str &path, file &out) {
@@ -64,22 +64,18 @@ mount_client::list_result mount_client::opendir(const str &path, file &out) {
 
 mount_client::list_result mount_client::file::list() {
     if (!handle) return std::unexpected(-EBADF);
-    return impl->load_list({handle, {}});
+    return impl->load_list({*this, {}});
 }
 
-mount_client::list_result mount_client::state::load_list(address target, std::stop_token stop) {
+mount_client::list_result mount_client::state::load_list(name entry, std::stop_token stop) {
     const bool speculative = stop.stop_possible();
     auto guard = queue.acquire(speculative);
     if (stop.stop_requested()) return std::unexpected(-ECANCELED);
     if (!apply_changes()) return std::unexpected(-EIO);
 
-    // Opened directories use their fid. Path listings and prefetch still need namespace routing.
-    str_view hint = target.path;
-    inode_key key{};
-    if (auto it = cache.watched_files.find(target.base); it != cache.watched_files.end()) {
-        hint = it->second.watch_path;
-        key = it->second.key;
-    }
+    const address target{entry.dir ? entry.dir->handle : 0, entry.path};
+    const str_view hint = entry.dir ? str_view(entry.dir->watch_path) : entry.path;
+    const auto key = entry.dir ? entry.dir->key() : inode_key{};
     auto subscription = watches.prepare(hint);
     const auto epoch = cache.generation;
     const bool cacheable = !mounts.writable && !hint.empty();

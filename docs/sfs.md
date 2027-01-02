@@ -166,8 +166,9 @@ mode and path. On read-only mounts the prefetch flag adds a 64-bit handle to rel
 opening the new path (zero for none). The server may append a complete regular file of up
 to 16 KiB after the attributes. A failed or short speculative read leaves the normal handle
 usable. The client copies the payload into its bounded read cache under the existing watch
-and expiry rules. Larger requests still use READ to check for growth. Only the most recent
-inline handle can defer CLUNK until the next prefetch OPENAT or disconnect. Windows metadata-only
+and expiry rules. Larger requests use READ to check for growth. Each read-only inline
+file can defer CLUNK if the session's single release slot is free. The next prefetch
+OPENAT consumes that slot. Detach and disconnect also release it. Windows metadata-only
 opens use WALK. Writable mounts keep explicit CLUNK. With leases, OPENAT can inline a small file
 for a read handle. OPENAT after attributes and DATA after the string carry a 64-bit
 session revision before any inline bytes or EOF marker. Zero denies caching.

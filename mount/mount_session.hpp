@@ -132,15 +132,15 @@ public:
 // Session admission protects allocation and explicit close. The work mutex
 // protects only the retirement queue and its shared prefetch wakeup.
 struct fid_lifetime {
-    file_id next{1}, inline_file{}, pending_close{};
+    file_id next{1}, pending_close{};
     usize live{};
     std::mutex mutex;
     std::condition_variable_any ready;
-    vec<file_id> retired;
+    struct closing { file_id id, defer_scope; };
+    vec<closing> retired;
 
     void reserve();
-    void retire(file_id);
-    bool release(file_id);
+    void retire(closing);
 };
 } // namespace mount_detail
 
@@ -166,6 +166,7 @@ struct mount_client::state {
     mount_detail::subscriptions watches{mounts, cache};
     mount_detail::fid_lifetime fids;
     void bind_file(file &, file_id, file_id scope, str_view parent, const attrs &, u64 epoch);
+    bool release(mount_detail::fid_lifetime::closing);
     void drain_retired(session_queue::lease &);
     int exchange(std::span<sfs::request>, const callback &, session_queue::lease * = nullptr);
     int call(sfs::request, const callback & = {}, session_queue::lease * = nullptr);
@@ -196,7 +197,7 @@ struct mount_client::state {
     int walk(name, file &, attrs *, listing *);
     static bool read_entries(response &, listing *, std::stop_token);
     int read_directory(session_queue::lease &, address, listing *, std::stop_token, opt<sfs::request>);
-    list_result load_list(address, std::stop_token = {});
+    list_result load_list(name, std::stop_token = {});
     void namespace_changed() {
         watches.invalidate();
         cache.invalidate_reads();
