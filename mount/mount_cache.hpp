@@ -27,7 +27,7 @@ inline bool mount_subtree(str_view dir, str_view path) {
 
 template<class Handle>
 class read_cache {
-    static constexpr size_t limit = read_limit;
+    static constexpr size_t limit = transfer_block;
     struct window {
         Handle owner{};
         str watch;

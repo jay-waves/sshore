@@ -79,7 +79,8 @@ public:
     u64 metadata_epoch();
     int check_empty(const str &);
     int walk(name, file &, attrs *walked = nullptr);
-    int open(name, file &, int flags = 0, unsigned mode = 0, attrs *opened = nullptr);
+    int open(name, file &, int flags = 0, unsigned mode = 0, attrs *opened = nullptr,
+             read_range first = {0, 16 * 1024});
     expected<bool, int> match_sha256(const str &, const arr<u8, 32> &);
     int space(filesystem_space &);
     int mkdir(name, unsigned);

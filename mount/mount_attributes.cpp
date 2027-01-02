@@ -38,7 +38,7 @@ int mount_client::file::stat(attrs &info) {
     auto subscription = impl->watches.prepare(watch_path);
     const auto epoch = impl->cache.generation;
     opt<attrs> value;
-    int rc = impl->call(std::move(subscription), msg::getattr{handle, {}, u8(sfs::view::link)},
+    int rc = impl->call(std::move(subscription), msg::getattr{handle, {}},
                         [&](u32, response &r) { value = describe(r); }, &guard);
     if (rc) return rc;
     if (!value || value->id.path != identity.path) return -EIO;
@@ -52,7 +52,7 @@ int mount_client::readlink(const char *path, char *out, size_t capacity) {
         return -EINVAL;
     auto guard = impl->queue.acquire();
     auto [base, name] = impl->mounts.locate(path);
-    return impl->call(msg::getattr{base, name, u8(sfs::view::target)}, [&](u32, response &r) {
+    return impl->call(msg::readlink{base, name}, [&](u32, response &r) {
         out[r.string().copy(out, capacity - 1)] = 0;
     }, &guard);
 }

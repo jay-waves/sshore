@@ -47,7 +47,7 @@ expected<entry, int> mount_client::resolve(const str &path) {
         return std::unexpected(-EINVAL);
     auto guard = impl->queue.acquire();
     auto [base, name] = impl->mounts.locate(path);
-    return impl->query(guard, msg::getattr{base, name, u8(sfs::view::canonical)}, [](response &r) {
+    return impl->query(guard, msg::resolve{base, name}, [](response &r) {
         auto name = r.string();
         auto info = describe(r);
         if (!info || !valid_export_path(name)) throw std::runtime_error("invalid mount entry");

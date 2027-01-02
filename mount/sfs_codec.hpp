@@ -131,7 +131,7 @@ inline request negotiate(bool watch = false, bool compress = true, bool leases =
 
 inline request read_at(u64 handle, u64 offset, u32 length) {
     if (length > transfer_block) throw std::length_error("mount read too large");
-    return msg::read{handle, offset, length};
+    return msg::read{handle, {offset, length}};
 }
 inline request write_at(u64 handle, u64 offset, str_view data, bool compressed = false) {
     if (data.size() > transfer_block) throw std::length_error("mount write too large");

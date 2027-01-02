@@ -112,19 +112,32 @@ struct rpc_server {
     } catch (failure e) {
         return status(e.code);
     } catch (const std::system_error &e) {
-        auto ec = e.code();
+        return error_reply(e.code());
+    }
+
+    static reply error_reply(std::error_code ec) {
         return status(ec == std::errc::no_such_file_or_directory ? code::missing :
                       ec == std::errc::file_exists ? code::exists :
                       ec == std::errc::is_a_directory ? code::is_directory :
                       ec == std::errc::permission_denied ? code::denied : code::failure);
     }
 
-    reply read_reply(open_file &file, msg::read request, u64 version, str storage = {}) {
-        return respond([&] {
-            auto out = service.read(file, request, version, std::move(storage));
-            if (snappy && out.type() == u8(sfs::result::data)) out.compress();
-            return out;
-        });
+    static reply read_reply(const read_job &job, bool compress, str storage = {}) {
+        reply out(job.opened ? sfs::result::attrs : sfs::result::data, std::move(storage));
+        if (job.opened) {
+            out.add(*job.opened);
+            if (!job.range.count) return out;
+        }
+        const auto start = out.data.size();
+        try {
+            job.append_to(out);
+            if (compress) out.compress(start);
+        } catch (const std::system_error &e) {
+            if (!job.opened) return error_reply(e.code());
+            // OPENAT succeeded. Omit the failed first read and keep the fid usable.
+            out.data.resize(start);
+        }
+        return out;
     }
 
     void unpack(sfs::block &block) {
@@ -176,7 +189,7 @@ struct rpc_server {
     reply dispatch(sfs::op op, u32 id, input in, reply_stream &stream) {
         using S = sfs_session;
         static constexpr auto table = handlers<
-            &S::walk, &S::openat, &S::write, &S::statfs, &S::getattr, &S::setattr,
+            &S::walk, &S::write, &S::statfs, &S::getattr, &S::setattr, &S::readlink, &S::resolve,
             &S::readdir, &S::fsync, &S::lock, &S::mkdir, &S::renameat, &S::unlinkat, &S::match>();
 
         if (op == sfs::op::watch) {
@@ -267,23 +280,22 @@ struct rpc_server {
     u32 busy{}; // One bit per reply buffer, owned by the executor.
     capy::async_event progress;
 
-    task<reply> disk_read(open_file &file, msg::read request, u64 version, str storage) {
-        co_return read_reply(file, request, version, std::move(storage));
+    static task<reply> disk_read(const read_job &job, bool compress, str storage) {
+        co_return read_reply(job, compress, std::move(storage));
     }
 
-    task<void> bulk(file_pin file, str &buffer, msg::read request, u32 id) {
-        // Stamp the grant on the session executor before a concurrent writer advances it.
-        auto work = disk_read(*file, request, service.revision, std::move(buffer));
+    task<void> bulk(read_job job, str &buffer, u32 id) {
+        auto work = disk_read(job, snappy, std::move(buffer));
         auto out = co_await capy::run(disk->get_executor())(std::move(work));
-        file.reset(); // Only the reply bytes cross the network wait.
+        job.file.reset();
         // At most one bulk writer can queue at the shared output. A lookup
         // or notification can then pass the rest of a completed read batch.
         auto [ec] = co_await bulk_writer.lock();
         if (ec) throw std::system_error(ec);
         std::lock_guard lock(bulk_writer, std::adopt_lock);
         co_await link.write(out.frame(id));
-        SSHO_PROBE(end, exporter, sfs::op::read, id, out.data.size());
-        if (out.type() == u8(sfs::result::data)) buffer = std::move(out.data);
+        SSHO_PROBE(end, exporter, job.opened ? sfs::op::openat : sfs::op::read, id, out.data.size());
+        buffer = std::move(out.data);
     }
 
     // A bulk completion frees one slot. Other tasks own the session lifetime.
@@ -411,29 +423,31 @@ struct rpc_server {
             reply_stream stream;
             opt<reply> result;
             try {
-                if (code == sfs::op::read) {
-                    auto request = in.decode<msg::read>();
-                    if (request.length > 4096) {
+                if (code == sfs::op::read || code == sfs::op::openat) {
+                    auto job = code == sfs::op::read ? service.read(in.decode<msg::read>())
+                                                     : service.openat(in.decode<msg::openat>());
+                    job.range.count = std::min(job.range.count, transfer_block);
+                    if (job.range.count > 4096) {
                         if (busy == full) co_await drain(slots - 1);
                         if (!disk) disk.emplace(std::clamp<unsigned>(std::thread::hardware_concurrency(), 2, slots));
                         const auto index = std::countr_one(busy);
-                        launch(bulk(service.fids.file_for(request.handle), buffers[index], request, id),
-                               u32{1} << index);
+                        launch(bulk(std::move(job), buffers[index], id), u32{1} << index);
                         continue;
                     }
-                    result = read_reply(*service.fids.file_for(request.handle), request, service.revision);
+                    result = read_reply(job, snappy);
                 } else if (code == sfs::op::clunk) {
                     const auto close = in.decode<msg::clunk>();
                     if (busy && service.tree.roots.contains(close.handle)) co_await drain();
-                    result = respond([&] {
-                        service.fids.clunk(close.handle);
-                        return status();
-                    });
+                    service.fids.clunk(close.handle);
+                    result = status();
                 } else {
-                    result = respond([&] { return dispatch(code, id, in, stream); });
+                    result = dispatch(code, id, in, stream);
                 }
             } catch (failure e) {
                 result = status(e.code);
+            } catch (const std::system_error &e) {
+                if (stop.stop_requested()) throw;
+                result = error_reply(e.code());
             }
             auto &out = *result;
             [[maybe_unused]] usize sent{};

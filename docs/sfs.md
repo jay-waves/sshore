@@ -1,4 +1,4 @@
-# shoreFS v7
+# shoreFS v8
 
 The [client](../mount/mount_client.cpp) and [exporter](../mount/mount_server.cpp)
 use one private RPC stream per volume. Upgrade both workers together. There is no
@@ -32,7 +32,7 @@ Once mounted, MOUNTED announces the local path on the same stream.
 
 ## Serving requests
 
-The [v7 schema](../mount/sfs.hpp) defines typed aggregates and permitted replies.
+The [v8 schema](../mount/sfs.hpp) defines typed aggregates and permitted replies.
 Boost.PFR walks the same aggregate fields for sizing, encoding and decoding.
 The exporter builds its dispatch table at compile time from the argument types of
 [filesystem methods](../mount/sfs_session.hpp). Lifetime and stream operations run in the
@@ -62,7 +62,9 @@ pinned ancestor chain and stops at the attachment boundary. Root fids retain the
 OPENAT folds traversal and creation into one request. An empty name reopens a walked
 object. Independent opens retain separate rights and can share a read claim by native
 identity. GETATTR and SETATTR accept a base fid and a name, with an empty name selecting
-the fid itself. READDIR returns names with the same metadata as GETATTR.
+the fid itself. GETATTR returns attributes only. READLINK returns the symlink target.
+RESOLVE returns a canonical namespace name and its attributes. READDIR returns names
+with the same metadata as GETATTR.
 
 LOCK uses nonblocking byte ranges owned by the open fid. Length zero extends to EOF.
 Shared and exclusive requests report success or contention. Unlock releases the requested
@@ -103,13 +105,13 @@ cancellation before releasing the buffer.
 | Family | Requests |
 | --- | --- |
 | Session | VERSION, ATTACH, FLUSH, CLUNK |
-| Namespace | WALK, MKDIR, RENAMEAT, UNLINKAT, READDIR |
+| Namespace | WALK, MKDIR, RENAMEAT, UNLINKAT, READDIR, READLINK |
 | Data | OPENAT, READ, WRITE, FSYNC, LOCK |
 | Metadata | GETATTR, SETATTR, STATFS |
-| Extensions | MATCH, WATCH, MOUNTED |
+| Extensions | RESOLVE, MATCH, WATCH, MOUNTED |
 
 Frames use big-endian integers. A 32-bit remaining length precedes the byte opcode,
-nonzero 32-bit tag and payload. VERSION negotiates revision 7, a maximum frame size
+nonzero 32-bit tag and payload. VERSION negotiates revision 8, a maximum frame size
 between 512 KiB and 1 MiB, and feature bits for watches (1), Snappy (2) and leases (4).
 ATTACH returns the root qid, access mode, enabled features, host, platform, home and
 canonical root as distinct fields. A fixed export takes an empty attachment name and
@@ -161,13 +163,17 @@ The monitor checks idle EOF without consuming RPC input. It probes once per 10-s
 with a lease and once per second without one. Lease closure and I/O failures wake it immediately.
 
 The [operation codes](../mount/sfs.hpp) and [Capy exchange](../mount/sfs_client.hpp)
-define the wire format. Strings have a 32-bit byte length. OPENAT sends base fid, new fid, flags,
-mode and path. CLUNK alone releases a file. With prefetch, the server may append a
-complete regular file of up to 16 KiB after the attributes. A short speculative read
-leaves the handle usable. Windows metadata opens use WALK.
-OPENAT after attributes and DATA after the string carry a 64-bit
-session revision before any inline bytes or EOF marker. Zero denies caching.
-A new revision invalidates all windows. Grants expire 10 ms from request start.
+define the wire format. Strings have a 32-bit byte length. OPENAT sends base fid, new fid,
+flags, mode, path and the same range as READ (64-bit offset, 32-bit count). Zero count
+requests attributes alone. The client defaults to the first 16 KiB on read-only opens
+when caching is available. Both operations cap a read at one 256 KiB block.
+
+OPENAT returns attributes followed by an optional READ payload. A failed first read
+leaves the fid open and returns attributes alone. READ errors return STATUS. A successful
+read carries a length-prefixed block, a 64-bit revision when leases are negotiated,
+and an optional byte of value 1 at EOF. An empty block also signals EOF for a nonzero
+request. Zero revision denies caching. A newer revision invalidates all windows.
+Grants expire 10 ms from request start. CLUNK releases the fid.
 
 Exporters sharing a Linux network namespace or Windows logon session coordinate
 by file identity through an abstract Unix socket or named event. One exporter
@@ -183,7 +189,7 @@ within the first quarter of its lease can quadruple the next request up to the s
 The first miss requests the caller's size. Larger requests retain their normal batching. The
 [file handle](../mount/mount_file.cpp) returns only the requested prefix and moves
 the buffer into the cache if no invalidation occurred during the transfer.
-Without inline data the first writable read records only position and length. The next
+Without a first block the first writable read records only position and length. The next
 contiguous request can grow. Unread bytes expire after 10 ms, with no renewal on
 hits. A seek drops the window. On completion of a write, truncating OPENAT or size
 SETATTR, the client clears the read windows and advances the generation once.
@@ -212,11 +218,11 @@ time and qid. READ and WRITE carry a fid, offset and length or bytes.
   A successful write alone makes no durability promise.
 - Treat a lost mutation reply as an unknown outcome. Never retry it automatically.
   Unlike [NFSv4.1 sessions](https://www.rfc-editor.org/rfc/rfc8881#section-2.10.6),
-  v7 has no persistent replay cache. Discard handles and cached state on disconnect.
+  v8 has no persistent replay cache. Discard handles and cached state on disconnect.
 - Keep writable metadata uncached until invalidation is wired up. Do not infer EOF from
   cached size alone. A directory listing is not an atomic snapshot.
 
-DATA and WRITE set bit 31 of the string length when compressed. The lower bits count
+READ blocks (including those in OPENAT) and WRITE set bit 31 of the string length when compressed. The lower bits count
 wire bytes, including the big-endian decoded length and checksummed Snappy blocks.
 Offsets refer to uncompressed bytes. The EOF marker sits outside the string.
 The [codec](../mount/snappy_frame.cpp) skips blocks under 1 KiB and sends plain data

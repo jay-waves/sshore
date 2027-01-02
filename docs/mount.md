@@ -9,7 +9,7 @@ exchange messages only. Neither can retain an object in the other process.
 | --- | --- | --- |
 | Mount worker | [loop](../mount/mount_loop.hpp), client and adapter lifetime | SSH channel and context supplied by the launcher |
 | FUSE or WinFsp open | [file](../mount/mount_client.hpp) and/or immutable directory snapshot | client until close |
-| [Client file](../mount/mount_file.cpp) | fid, attachment, qid, WATCH hint and inline close eligibility | session |
+| [Client file](../mount/mount_file.cpp) | fid, attachment, qid and WATCH hint | session |
 | [Client session](../mount/mount_session.hpp) | attachments, cache, subscriptions, RPC client, background workers | loop and transport |
 | [Subscriptions](../mount/mount_session.cpp) | directory LRU and dirty flags | attachment routing and cache |
 | [RPC client](../mount/mount_loop.cpp) | tag router, pipe adapter, WATCH listener | batch and callback until completion |
@@ -132,7 +132,8 @@ the stdio descriptors and inotify with epoll. The first change starts a 2 ms coa
 interval. On Windows, thread pool I/O callbacks wake the Capy coroutine when a directory
 read completes. Neither platform needs a timer for idle subscriptions.
 
-Each bulk READ holds one of eight slots through the last byte of its reply. Disk workers
+OPENAT first reads and ordinary READs use the same pinned file and range operation.
+Each bulk read holds one of eight slots through the last byte of its reply. Disk workers
 read and compress blocks. Only one bulk writer at a time can enter the shared output queue,
 so lookups and notifications can pass the rest of a batch. Independent read opens,
 WALK, GETATTR and writes can pass pending disk reads. CLUNK unbinds a file immediately.

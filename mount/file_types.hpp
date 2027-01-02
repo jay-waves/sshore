@@ -12,6 +12,11 @@ struct qid {
     bool operator==(const qid &) const = default;
 };
 
+struct read_range {
+    u64 offset{};
+    u32 count{};
+};
+
 struct file_metadata {
     u64 size;
     u32 mode, atime, mtime;

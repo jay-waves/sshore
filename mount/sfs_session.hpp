@@ -37,11 +37,6 @@ inline attribute_update attributes_of(const msg::setattr &r) {
     return change;
 }
 
-struct lookup_result {
-    opt<str> name;
-    opt<fio::metadata> attributes;
-};
-
 struct reply {
     str data;
     // Reserve the frame prefix so a reply takes one stream write under the lock.
@@ -51,11 +46,6 @@ struct reply {
     }
     u8 type() const { return u8(data[sfs::prefix_size]); }
     void add(const auto &value) { sfs::encode(data, value); }
-    explicit reply(const lookup_result &result)
-        : reply(result.name ? sfs::result::name : sfs::result::attrs) {
-        if (result.name) add(*result.name);
-        if (result.attributes) add(*result.attributes);
-    }
     explicit reply(const fio::metadata &info) : reply(sfs::result::attrs) { add(info); }
     explicit reply(const walk_result &walk) : reply(sfs::result::walked) {
         add(u32(walk.steps.size()));
@@ -67,14 +57,14 @@ struct reply {
         for (auto value : space) add(value);
     }
 
-    void compress() {
+    void compress(usize start) {
         thread_local str encoded;
-        constexpr auto payload = body + sizeof(u32);
-        const auto length = load_uint<u32>(data.data() + body);
+        const auto payload = start + sizeof(u32);
+        const auto length = load_uint<u32>(data.data() + start);
         const auto bytes = str_view(data).substr(payload, length);
         if (compress_payload(bytes, encoded, payload)) {
-            std::memcpy(encoded.data(), data.data(), body);
-            store_uint(encoded.data() + body, snappy_flag | u32(encoded.size() - payload));
+            std::memcpy(encoded.data(), data.data(), start);
+            store_uint(encoded.data() + start, snappy_flag | u32(encoded.size() - payload));
             encoded.append(data, payload + length); // Revision and optional EOF marker.
             data.swap(encoded);
         }
@@ -126,6 +116,35 @@ struct directory {
     auto operator()() { return cursor.next(); }
 };
 
+// Resolve on the session executor. Disk workers only borrow the pinned object.
+struct read_job {
+    file_pin file;
+    read_range range;
+    u64 version; // Zero when the session did not negotiate leases.
+    opt<fio::metadata> opened;
+
+    void append_to(reply &out) const {
+        const auto [offset, len] = range;
+        const auto start = out.data.size();
+        const auto payload = start + sizeof(u32);
+        expected<usize> received;
+        out.data.resize_and_overwrite(payload + len + sizeof(u64) + 1, [&](char *dst, usize) noexcept {
+            received = file->f.read(offset, {dst + payload, len});
+            store_uint(dst + start, u32(received.value_or(0)));
+            return payload + received.value_or(0);
+        });
+        if (!received) throw std::system_error(received.error());
+        if (version) out.add(file->claim->available() ? version : 0);
+        // Zero bytes signal EOF. A size hint can skip a query, never establish EOF.
+        const auto n = *received;
+        std::atomic_ref hint(file->extent_hint);
+        if (!n || (n == len && offset + n < hint.load(std::memory_order_relaxed))) return;
+        const auto extent = file->f.size();
+        hint.store(extent, std::memory_order_relaxed);
+        if (offset + n >= extent) out.add(u8{1});
+    }
+};
+
 struct sfs_session {
     export_tree tree;
     fid_table fids{tree};
@@ -142,16 +161,14 @@ struct sfs_session {
         return fids.walk(request.base, request.newfid, request.path);
     }
 
-    reply openat(msg::openat request) {
+    read_job openat(msg::openat request) {
         require(!tree.read_only || !request.needs_write(), code::denied);
         fids.check_new(request.newfid);
-        if (request.flags & sfs::prefetch)
-            require((tree.read_only || leases) && request.flags == (sfs::read | sfs::prefetch));
+        const auto flags = request.flags;
+        require(!request.first.count || (flags & sfs::read), code::denied);
         if ((!request.base || request.path.empty()) && tree.children(request.base, request.path))
             throw failure{code::is_directory};
         auto loc = fids.resolve(request.base, request.path);
-        const bool prefetch = request.flags & sfs::prefetch;
-        const auto flags = request.flags & ~sfs::prefetch;
         const auto create = creation_mode(flags);
         static_assert(sfs::read == fio::access::read && sfs::write == fio::access::write &&
                       sfs::append == fio::access::append);
@@ -164,22 +181,11 @@ struct sfs_session {
             ++revision;
             f.resize(0);
         }
-        reply out(sfs::result::attrs);
         const auto st = f.stat();
-        out.add(st);
-        const auto extent = st.size;
-        const bool granted = prefetch && (tree.read_only || claim->available());
-        if (leases) out.add(granted ? revision : 0);
-        if (granted && extent && extent <= sfs::inline_limit && (st.mode & 0170000) == 0100000) {
-            // A failed or short speculative read must not change OPEN semantics.
-            const auto base = out.data.size();
-            out.data.resize_and_overwrite(base + extent, [&](char *dst, usize) noexcept {
-                auto n = f.read(0, {dst + base, usize(extent)});
-                return n && *n == extent ? base + usize(extent) : base;
-            });
-        }
-        fids.bind(request.newfid, loc.scope, std::make_shared<open_file>(std::move(f), std::move(claim), extent));
-        return out;
+        auto file = std::make_shared<open_file>(std::move(f), std::move(claim), st.size);
+        fids.bind(request.newfid, loc.scope, file);
+        if ((st.mode & 0170000) != 0100000) request.first = {};
+        return {std::move(file), request.first, leases ? revision : 0, st};
     }
 
     arr<u64, 11> statfs(msg::statfs request) {
@@ -190,33 +196,47 @@ struct sfs_session {
         return {0, 0040555, 0, 0, {0x80, 0, u64(std::hash<str_view>{}(name))}};
     }
 
-    lookup_result getattr(msg::getattr request) {
+    fio::metadata getattr(msg::getattr request) {
         const auto mode = sfs::view(request.mode);
-        require(mode <= sfs::view::target);
+        require(mode <= sfs::view::link);
         if (request.path.empty() && !tree.roots.contains(request.base))
-            return {{}, fids.stat(request.base)};
-        const bool canonical = mode == sfs::view::canonical;
+            return fids.stat(request.base);
+        if (tree.children(request.base, request.path))
+            return synthetic(request.path.empty() ? str_view("/") : request.path);
+        auto loc = fids.resolve(request.base, request.path);
+        auto access = mode == sfs::view::link ? fio::access::inspect_link : fio::access::inspect;
+        return fio::open_file(loc.base, loc.name, access).stat();
+    }
+
+    reply readlink(msg::readlink request) {
+        require(supports_readlink(), code::unsupported);
+        auto loc = fids.entry(request.base, request.path);
+        auto target = read_link(loc.base, loc.name);
+        require(target.has_value(), code::unsupported);
+        reply out(sfs::result::name);
+        out.add(str_view(*target));
+        return out;
+    }
+
+    reply resolve(msg::resolve request) {
+        reply out(sfs::result::name);
         if (tree.children(request.base, request.path)) {
-            const auto name = request.path.empty() ? str_view("/") : request.path;
-            return {canonical ? opt<str>(name) : std::nullopt, synthetic(name)};
+            auto name = request.path.empty() ? str_view("/") : request.path;
+            out.add(name);
+            out.add(synthetic(name));
+            return out;
         }
         auto loc = fids.resolve(request.base, request.path);
-        if (mode == sfs::view::target) {
-            require(supports_readlink(), code::unsupported);
-            auto target = read_link(loc.base, loc.name);
-            require(target.has_value(), code::unsupported);
-            return {std::move(target), {}};
-        }
-        auto access = mode == sfs::view::link ? fio::access::inspect_link : fio::access::inspect;
-        auto target = fio::open_file(loc.base, loc.name, access);
-        if (!canonical) return {{}, target.stat()};
+        auto target = fio::open_file(loc.base, loc.name, fio::access::inspect);
         auto name = mount_relative_name(loc.name);
         if (loc.scope->platform) {
             if (!loc.scope->drives.empty()) name = str("/") + str(request.path);
             else if (loc.scope->name != "/")
                 name = name == "/" ? loc.scope->name : loc.scope->name + name;
         }
-        return {std::move(name), target.stat()};
+        out.add(str_view(name));
+        out.add(target.stat());
+        return out;
     }
 
     // Resolve once. Even if a concurrent rename replaces the path, every
@@ -262,34 +282,8 @@ struct sfs_session {
         return out;
     }
 
-    reply read(open_file &item, msg::read request, u64 grant_version, str storage) const {
-        const auto offset = request.offset;
-        auto len = std::min(request.length, transfer_block);
-        reply out(sfs::result::data, std::move(storage));
-        constexpr auto payload = reply::body + sizeof(u32);
-        // Read straight into the reply without zeroing the transfer block first.
-        expected<usize> received;
-        const auto trailer = (leases ? sizeof(u64) : 0) + 1; // Revision and optional EOF.
-        out.data.resize_and_overwrite(payload + len + trailer, [&](char *dst, usize) noexcept {
-            received = item.f.read(offset, {dst + payload, len});
-            store_uint(dst + reply::body, u32(received.value_or(0)));
-            return payload + received.value_or(0);
-        });
-        if (!received) throw std::system_error(received.error());
-        const auto n = *received;
-        if (!n && len)
-            return status(code::eof);
-        if (leases) out.add(len <= read_limit && item.claim->available() ? grant_version : 0);
-        // A hint can suppress a size query, never assert EOF. Recheck the
-        // same handle at the boundary so a later append stays visible.
-        std::atomic_ref hint(item.extent_hint);
-        if (!n || (n == len && offset + n < hint.load(std::memory_order_relaxed)))
-            return out;
-        auto extent = item.f.size();
-        hint.store(extent, std::memory_order_relaxed);
-        if (offset + n >= extent)
-            out.data.push_back(1);
-        return out;
+    read_job read(msg::read request) {
+        return {fids.file_for(request.handle), request.range, leases ? revision : 0, {}};
     }
 
     void write(msg::write request) {

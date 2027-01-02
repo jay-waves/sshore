@@ -5,7 +5,33 @@
 namespace ssho {
 using namespace mount_detail;
 
-int mount_client::open(name entry, file &out, int flags, unsigned mode, attrs *opened) {
+namespace {
+using std::span;
+
+struct read_result {
+    int count;
+    bool eof;
+    u64 version{};
+};
+
+read_result decode_read(response &r, std::span<char> dst, bool leases) {
+    auto [bytes, compressed] = r.read<sfs::block>();
+    usize size = bytes.size();
+    if (compressed) {
+        size = decompress_payload(bytes, dst);
+        if (!size) throw std::runtime_error("invalid compressed block");
+    } else if (size) {
+        if (size > dst.size()) throw std::runtime_error("oversized block");
+        std::memcpy(dst.data(), bytes.data(), size);
+    }
+    const auto version = leases ? r.number<u64>() : 0;
+    const bool end = !r.body.empty();
+    if (end && r.number<u8>() != 1) throw std::runtime_error("invalid end marker");
+    return {int(size), !size || end, version};
+}
+} // namespace
+
+int mount_client::open(name entry, file &out, int flags, unsigned mode, attrs *opened, read_range first) {
     if (!impl->mounts.writable && flags != O_RDONLY) return -EROFS;
     if (out) return -EBUSY;
     auto guard = impl->queue.acquire();
@@ -23,21 +49,21 @@ int mount_client::open(name entry, file &out, int flags, unsigned mode, attrs *o
     if (flags & O_TRUNC) access |= sfs::truncate;
     if (flags & O_APPEND) access |= sfs::append;
     opt<attrs> info;
-    const bool preload = !impl->mounts.writable || (impl->mounts.leases && access == sfs::read);
+    if (access != sfs::read || (impl->mounts.writable && !impl->mounts.leases)) first = {};
+    first.count = std::min(first.count, transfer_block);
     const auto expiry = steady_clock::now() + read_lease;
-    if (preload) access |= sfs::prefetch;
-    msg::openat req{target.base, id, access, mode, target.path};
+    msg::openat req{target.base, id, access, mode, target.path, first};
     // The reader runs without the session lease. Only touch request-local data.
     vec<char> bytes;
     u64 version{};
     int rc = impl->call(std::move(subscription), std::move(req), [&](u32, response &r) {
         info = describe(r);
-        if (impl->mounts.leases) version = r.number<u64>();
-        if (preload && !r.body.empty()) {
-            if (!info || r.body.size() != info->filesize || r.body.size() > sfs::inline_limit)
-                throw std::runtime_error("invalid inline file");
-            bytes.assign(r.body.begin(), r.body.end());
-            r.body = {};
+        if (!r.body.empty()) {
+            if (!first.count) throw std::runtime_error("unexpected OPENAT data");
+            bytes.resize(first.count);
+            auto block = decode_read(r, bytes, impl->mounts.leases);
+            bytes.resize(block.count);
+            version = block.version;
         }
     }, &guard);
     if (flags & O_TRUNC) impl->cache.invalidate_reads();
@@ -51,7 +77,7 @@ int mount_client::open(name entry, file &out, int flags, unsigned mode, attrs *o
     }
     impl->bind_file(out, id, scope, parent, *info, epoch);
     if (!bytes.empty() && impl->cache.can_publish(epoch, impl->mounts.writable, version, expiry))
-        impl->cache.reads.publish(id, 0, std::move(bytes),
+        impl->cache.reads.publish(id, first.offset, std::move(bytes),
             impl->mounts.writable ? opt<size_t>(0) : std::nullopt, expiry, out.watch_path);
     if (opened) *opened = *info;
     return 0;
@@ -95,30 +121,6 @@ void mount_client::state::bind_file(file &out, file_id id, file_id scope, str_vi
         cache.metadata.remember_inode(out.key(), info, parent);
 }
 
-namespace {
-using std::span;
-
-// Drain every speculative reply, but expose only the contiguous prefix.
-struct read_prefix {
-    int count{};
-    bool eof{}, gap{};
-
-    void append(std::ptrdiff_t n, size_t requested, bool last) {
-        if (gap)
-            return;
-        if (n < 0) {
-            if (!count)
-                count = -EIO;
-            gap = true;
-            return;
-        }
-        count += static_cast<int>(n);
-        eof = !n || last;
-        gap = eof || static_cast<size_t>(n) != requested;
-    }
-};
-} // namespace
-
 // One scratch area per filesystem call. Reuse capacity across windows, never
 // across concurrent operations. Frames die after the router drops their tags.
 struct mount_client::state::transfer {
@@ -127,19 +129,13 @@ struct mount_client::state::transfer {
     vec<request> batch;
     str encoded_write;
 
-    struct result {
-        int count;
-        bool eof;
-        u64 version{};
-    };
-
     template<class Byte>
-    result window(u64 offset, span<Byte> data, session_queue::lease &guard);
+    read_result window(u64 offset, span<Byte> data, session_queue::lease &guard);
 };
 
 template<class Byte>
 auto mount_client::state::transfer::window(u64 offset, span<Byte> data,
-                                            session_queue::lease &guard) -> result {
+                                            session_queue::lease &guard) -> read_result {
     constexpr bool writing = std::is_const_v<Byte>;
     constexpr auto op = writing ? session_queue::direction::write : session_queue::direction::read;
     // Bound per-call scratch storage on reverse mounts.
@@ -171,45 +167,36 @@ auto mount_client::state::transfer::window(u64 offset, span<Byte> data,
     }
     if constexpr (writing) guard.lock();
     // Replies can arrive out of order. Only expose the contiguous prefix.
-    arr<int, sfs::window> lengths{};
-    arr<bool, sfs::window> ends{};
+    arr<read_result, sfs::window> parts{};
     int failure{};
-    u64 version{};
     int rc = session.exchange(batch, [&](u32 i, sfs::response &r) {
         if (r.kind == sfs::result::status) {
             auto code = r.number();
             if constexpr (writing) {
                 if (code && !failure) failure = code == sfs::code::denied ? -EACCES : -EIO;
-            } else if (code != sfs::code::eof) lengths[i] = -EIO;
+            } else parts[i].count = -EIO;
             return;
         }
         if constexpr (!writing) {
             auto dst = data.subspan(i * transfer_block);
             dst = dst.first(std::min<usize>(dst.size(), transfer_block));
-            auto [bytes, compressed] = r.read<sfs::block>();
-            if (compressed) {
-                lengths[i] = int(decompress_payload(bytes, dst));
-                if (!lengths[i]) throw std::runtime_error("invalid compressed block");
-            } else {
-                if (bytes.size() > dst.size()) throw std::runtime_error("oversized block");
-                std::memcpy(dst.data(), bytes.data(), bytes.size());
-                lengths[i] = int(bytes.size());
-            }
-            if (session.mounts.leases) version = r.number<u64>();
-            if (!r.body.empty()) {
-                if (r.number<u8>() != 1) throw std::runtime_error("invalid end marker");
-                ends[i] = true;
-            }
+            parts[i] = decode_read(r, dst, session.mounts.leases);
         }
     }, &guard);
     const auto blocks = batch.size() - prefix_size;
     batch.clear();
     if (rc) return {rc, false};
     if constexpr (writing) return {failure ? failure : int(sent), false};
-    read_prefix prefix;
-    for (usize i = 0; i < blocks; ++i)
-        prefix.append(lengths[i], std::min<usize>(transfer_block, sent - i * transfer_block), ends[i]);
-    return {prefix.count, prefix.eof, version};
+    read_result prefix{0, false, parts.front().version};
+    for (usize i = 0; i < blocks; ++i) {
+        const auto &part = parts[i];
+        if (part.count < 0) return prefix.count ? prefix : part;
+        if (part.version != prefix.version) prefix.version = 0;
+        prefix.count += part.count;
+        prefix.eof = part.eof;
+        if (part.eof || usize(part.count) < transfer_block) break;
+    }
+    return prefix;
 }
 
 int mount_client::file::write(u64 offset, const char *data, size_t size) {
@@ -266,7 +253,7 @@ int mount_client::file::read(u64 offset, char *out, size_t size) {
         guard.unlock();
         guard = impl->queue.acquire(size > 4096);
     }
-    const bool publish = requested <= read_limit &&
+    const bool publish = requested <= transfer_block &&
         impl->cache.can_publish(epoch, impl->mounts.writable, grant, expiry) && done >= 4096;
     if (!ahead.empty()) {
         const auto delivered = std::min(done, requested);

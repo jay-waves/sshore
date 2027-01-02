@@ -11,7 +11,6 @@ inline constexpr u32 mask = omit_access | omit_write | protect | unprotect | shr
 } // namespace update
 inline constexpr auto read_lease = std::chrono::milliseconds(10);
 inline constexpr u32 transfer_block = 256 * 1024;
-inline constexpr u32 read_limit = transfer_block;
 inline constexpr usize watch_limit = 128;
 
 // The launcher preserves the canonical Windows spelling. The mounted
