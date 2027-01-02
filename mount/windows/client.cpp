@@ -5,15 +5,11 @@
 #include "mount_client.hpp"
 #include "volume_path.hpp"
 #include <algorithm>
-#include <condition_variable>
 #include <fcntl.h>
 #include <iostream>
-#include <list>
 #include <memory>
-#include <mutex>
 #include <stdexcept>
 #include <string_view>
-#include <thread>
 
 namespace ssho {
 namespace winfsp {
@@ -55,87 +51,12 @@ NTSTATUS status(int rc) {
     return rc ? STATUS_IO_DEVICE_ERROR : STATUS_SUCCESS;
 }
 
-// The pool owns one reference. Expiry and watch invalidation cannot rebind
-// a WinFsp file that still owns its own reference.
-class metadata_pool {
-    using lease = arc<mount_client::file>;
-    struct item {
-        str path;
-        lease file;
-        steady_clock::time_point expires;
-    };
-    mount_client &remote;
-    std::mutex mutex;
-    std::condition_variable_any changed;
-    std::list<item> entries;
-    u64 epoch{};
-    std::jthread timer;
-
-    void expire(std::stop_token stop) {
-        std::unique_lock lock(mutex);
-        while (!stop.stop_requested()) {
-            if (entries.empty()) {
-                changed.wait(lock, stop, [&] { return !entries.empty(); });
-                continue;
-            }
-            auto next = entries.front().expires;
-            if (next > steady_clock::now()) {
-                changed.wait_until(lock, stop, next, [] { return false; });
-                continue;
-            }
-            entries.pop_front();
-        }
-    }
-
-  public:
-    explicit metadata_pool(mount_client &owner) : remote(owner) {}
-
-    int acquire(const str &path, lease &out, attrs &info) {
-        std::unique_lock lock(mutex);
-        const auto current = remote.metadata_epoch();
-        const auto now = steady_clock::now();
-        auto first = entries.begin();
-        if (epoch != current) {
-            first = entries.end();
-        } else {
-            while (first != entries.end() && first->expires <= now) ++first;
-        }
-        entries.erase(entries.begin(), first);
-        epoch = current;
-        if (auto it = std::ranges::find(entries, path, &item::path); it != entries.end()) {
-            out = it->file;
-            lock.unlock();
-            return out->stat(info);
-        }
-        lock.unlock();
-        auto file = std::make_shared<mount_client::file>();
-        if (int rc = remote.walk(path, *file, &info)) return rc;
-        out = std::move(file);
-        if (info.directory || remote.metadata_epoch() != current) return 0;
-
-        // A concurrent miss owns its own fid. Only one result joins the pool.
-        lock.lock();
-        if (epoch == current && entries.size() < 64 &&
-            std::ranges::find(entries, path, &item::path) == entries.end()) {
-            if (!timer.joinable())
-                timer = std::jthread([this](std::stop_token stop) { expire(stop); });
-            entries.push_back({path, out, steady_clock::now() + std::chrono::seconds(5)});
-            if (entries.size() == 1) changed.notify_one();
-        }
-        return 0;
-    }
-};
-
 struct context {
     mount_client &remote;
-    metadata_pool pool{remote};
     struct opened {
         str virtual_path;
         mount_client::file handle;
-        arc<mount_client::file> metadata;
         bool directory{}, writable{}, append_only{};
-
-        mount_client::file &object() { return metadata ? *metadata : handle; }
     };
 
     int bind(const request &r, opened &file, attrs &info) {
@@ -163,11 +84,7 @@ struct context {
             if (rc != -EISDIR || regular || create) return rc;
         }
 
-        constexpr auto query = FILE_READ_ATTRIBUTES | FILE_READ_EA | READ_CONTROL | SYNCHRONIZE;
-        const bool pooled = !dir && !remote.read_write() && (r.access & FILE_READ_ATTRIBUTES) &&
-                            !(r.access & ~query);
-        int rc = pooled ? pool.acquire(path, file.metadata, info)
-                        : remote.walk(path, file.handle, &info);
+        int rc = remote.walk(path, file.handle, &info);
         if (rc == -EOPNOTSUPP) {
             if (int error = remote.stat(path, info)) return error;
             if (!info.directory) return rc;
@@ -227,7 +144,7 @@ struct context {
 
     NTSTATUS refresh(request &r, opened &file) {
         attrs info{};
-        auto &handle = file.object();
+        auto &handle = file.handle;
         int rc = handle ? handle.stat(info) : remote.stat(file.virtual_path, info);
         if (!rc)
             r.info = describe(info, remote.read_write());
@@ -324,7 +241,7 @@ struct context {
             return !n && r.length ? STATUS_END_OF_FILE : STATUS_SUCCESS;
         }
         if (r.op == op::List) {
-            auto items = file->object() ? file->object().list() : remote.list(file->virtual_path);
+            auto items = file->handle ? file->handle.list() : remote.list(file->virtual_path);
             if (!items) return status(items.error());
             auto dir = static_cast<PVOID *>(r.buffer);
             wchar_t buffer[255];

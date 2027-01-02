@@ -283,13 +283,16 @@ struct mount_cache {
         volume_expires = {};
     }
 
-    bool accept_grant(u64 version) {
+    // Both inline OPENAT data and READ fragments cross the same publication boundary.
+    bool can_publish(u64 epoch, bool writable, u64 version, steady_clock::time_point expiry) {
+        if (epoch != generation) return false;
+        if (!writable) return true;
         if (!version || version < read_version) return false;
         if (version != read_version) {
             reads.clear();
             read_version = version;
         }
-        return true;
+        return steady_clock::now() < expiry;
     }
 
     void invalidate_reads() {
@@ -300,7 +303,7 @@ struct mount_cache {
     }
 };
 
-// The session work mutex protects selection and dequeue. No I/O runs here.
+// The prefetch workers protect selection and dequeue. No I/O runs here.
 class directory_prefetch {
     static constexpr usize limit = 10;
     static constexpr auto lifetime = std::chrono::days(30);

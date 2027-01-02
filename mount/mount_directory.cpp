@@ -3,7 +3,7 @@
 namespace ssho {
 using namespace mount_detail;
 
-mount_client::state::background_work::background_work(state &owner) : remote(owner), workers(owner.mounts.writable ? 1 : 4) {
+mount_client::state::background_work::background_work(state &owner) : remote(owner), workers(4) {
     for (auto &worker : workers)
         worker = std::jthread([this](std::stop_token stop) { run(stop); });
 }
@@ -17,19 +17,10 @@ mount_client::state::background_work::~background_work() {
 }
 
 void mount_client::state::background_work::run(std::stop_token stop) {
-    std::unique_lock lock(remote.fids.mutex);
-    while (remote.fids.ready.wait(lock, stop, [&] { return remote.fids.retired || !directories.empty(); })) {
+    std::unique_lock lock(mutex);
+    while (ready.wait(lock, stop, [&] { return !directories.empty(); })) {
         if (stop.stop_requested())
             return;
-        if (remote.fids.retired) {
-            lock.unlock();
-            {
-                auto guard = remote.queue.acquire();
-                remote.drain_retired(guard);
-            }
-            lock.lock();
-            continue;
-        }
         auto [path, token] = directories.take();
         lock.unlock();
         try {
@@ -41,6 +32,7 @@ void mount_client::state::background_work::run(std::stop_token stop) {
     }
 }
 void mount_client::start_prefetch() {
+    if (impl->mounts.writable) return;
     impl->background = std::make_unique<state::background_work>(*impl);
 }
 
@@ -53,17 +45,17 @@ mount_client::list_result mount_client::list(const str &path) {
 }
 
 mount_client::list_result mount_client::opendir(const str &path, file &out) {
-    if (out) return std::unexpected(-EBUSY);
-    if (!impl->mounts.writable) return list(path);
-    auto items = std::make_shared<listing>();
-    int rc = impl->walk(path, out, nullptr, items.get());
-    if (rc == -EOPNOTSUPP) return list(path);
+    attrs info{};
+    int rc = walk(path, out, &info);
+    if (rc == -EOPNOTSUPP) return list(path); // Virtual grant ancestor.
     if (rc) return std::unexpected(rc);
+    auto items = info.directory ? out.list() : list_result(std::unexpected(-ENOTDIR));
+    if (!items) out.close();
     return items;
 }
 
 mount_client::list_result mount_client::file::list() {
-    if (!pin) return std::unexpected(-EBADF);
+    if (!handle) return std::unexpected(-EBADF);
     return impl->load_list({*this, {}});
 }
 
@@ -73,9 +65,9 @@ mount_client::list_result mount_client::state::load_list(name entry, std::stop_t
     if (stop.stop_requested()) return std::unexpected(-ECANCELED);
     if (!apply_changes()) return std::unexpected(-EIO);
 
-    const address target{entry.dir ? entry.dir->pin->handle : 0, entry.path};
-    const str_view hint = entry.dir ? str_view(entry.dir->pin->watch_path) : entry.path;
-    const auto key = entry.dir ? entry.dir->pin->key() : inode_key{};
+    const address target{entry.dir ? entry.dir->handle : 0, entry.path};
+    const str_view hint = entry.dir ? str_view(entry.dir->watch_path) : entry.path;
+    const auto key = entry.dir ? entry.dir->key() : inode_key{};
     auto subscription = watches.prepare(hint);
     const auto epoch = cache.generation;
     const bool cacheable = !mounts.writable && !hint.empty();
@@ -93,9 +85,9 @@ mount_client::list_result mount_client::state::load_list(name entry, std::stop_t
     if (cacheable && !speculative && background) {
         str path(hint);
         guard.unlock();
-        std::lock_guard lock(fids.mutex);
+        std::lock_guard lock(background->mutex);
         background->directories.schedule(path, *items);
-        fids.ready.notify_all();
+        background->ready.notify_all();
     }
     return items;
 }
@@ -106,9 +98,9 @@ int mount_client::check_empty(const str &path) {
 }
 
 int mount_client::file::check_empty() {
-    if (!pin) return -EBADF;
+    if (!handle) return -EBADF;
     auto guard = impl->queue.acquire();
-    return impl->read_directory(guard, {pin->handle, {}}, nullptr, {}, {});
+    return impl->read_directory(guard, {handle, {}}, nullptr, {}, {});
 }
 
 bool mount_client::state::read_entries(response &r, listing *items, std::stop_token stop) {
@@ -146,23 +138,18 @@ int mount_client::state::read_directory(session_queue::lease &guard, address tar
 }
 
 int mount_client::walk(name entry, file &out, attrs *walked) {
-    return impl->walk(entry, out, walked, nullptr);
-}
-
-int mount_client::state::walk(name entry, file &out, attrs *walked, listing *items) {
     if (out) return -EBUSY;
-    auto guard = queue.acquire();
-    auto resolved = resolve_name(entry);
+    auto guard = impl->queue.acquire();
+    auto resolved = impl->resolve_name(entry);
     if (!resolved) return resolved.error();
     auto [base, path] = *resolved;
-    if (!base || (!entry.dir && mounts.windows_paths && path.empty() && entry.path == "/"))
+    if (!base || (!entry.dir && impl->mounts.windows_paths && path.empty() && entry.path == "/"))
         return -EOPNOTSUPP;
     if (!entry.dir && path.starts_with('/')) path.remove_prefix(1);
-    drain_retired(guard);
-    const auto id = fids.next++;
+    const auto id = impl->next_fid++;
     const auto parent = entry.dir ? str_view{} : mount_parent(entry.path);
-    auto subscription = watches.prepare(parent);
-    const auto epoch = cache.generation;
+    auto subscription = impl->watches.prepare(parent);
+    const auto epoch = impl->cache.generation;
     opt<attrs> info;
     bool partial{};
     auto decode = [&](u32, response &r) {
@@ -172,30 +159,16 @@ int mount_client::state::walk(name entry, file &out, attrs *walked, listing *ite
         partial = r.body.empty();
         if (!partial) info = describe(r);
     };
-    request walk_request = msg::walk{base, id, path};
-    int rc{}, list_error{};
-    if (items) {
-        // Writable FUSE opens have no WATCH. Pipeline the dependent listing on the new fid.
-        arr batch{std::move(walk_request), request(msg::readdir{id, {}})};
-        int error = exchange(batch, [&](u32 i, response &r) {
-            if (r.kind == sfs::result::status) (i ? list_error : rc) = status(r);
-            else if (i) read_entries(r, items, {});
-            else decode(i, r);
-        }, &guard);
-        if (error) return error;
-    } else {
-        rc = call(std::move(subscription), std::move(walk_request), decode, &guard);
-    }
+    int rc = impl->call(std::move(subscription), msg::walk{base, id, path}, decode, &guard);
     if (rc || partial) return rc ? rc : -ENOENT;
-    if (!info || (items && !info->directory) || list_error) {
-        call(msg::clunk{id}, {}, &guard);
-        if (!info) return -EOPNOTSUPP;
-        return info->directory ? list_error : -ENOTDIR;
+    if (!info) {
+        impl->call(msg::clunk{id}, {}, &guard);
+        return -EOPNOTSUPP;
     }
-    const auto scope = entry.dir ? entry.dir->pin->scope : base;
-    if (epoch != cache.generation && !mounts.has_scope(scope)) return -ENOENT;
+    const auto scope = entry.dir ? entry.dir->scope : base;
+    if (epoch != impl->cache.generation && !impl->mounts.has_scope(scope)) return -ENOENT;
     const auto hint = info->directory && !entry.dir ? entry.path : parent;
-    bind_file(out, id, scope, hint, *info, epoch);
+    impl->bind_file(out, id, scope, hint, *info, epoch);
     if (walked) *walked = *info;
     return 0;
 }

@@ -1,4 +1,4 @@
-# shoreFS v6
+# shoreFS v7
 
 The [client](../mount/mount_client.cpp) and [exporter](../mount/mount_server.cpp)
 use one private RPC stream per volume. Upgrade both workers together. There is no
@@ -32,8 +32,8 @@ Once mounted, MOUNTED announces the local path on the same stream.
 
 ## Serving requests
 
-The [v6 schema](../mount/sfs.hpp) defines typed aggregates and permitted replies.
-The codec walks ordinary fields with Boost.PFR. OPENAT and SETATTR have conditional tails.
+The [v7 schema](../mount/sfs.hpp) defines typed aggregates and permitted replies.
+Boost.PFR walks the same aggregate fields for sizing, encoding and decoding.
 The exporter builds its dispatch table at compile time from the argument types of
 [filesystem methods](../mount/sfs_session.hpp). Lifetime and stream operations run in the
 exporter loop. OPENAT reports a directory with STATUS 24 so WinFsp can use WALK when
@@ -109,7 +109,7 @@ cancellation before releasing the buffer.
 | Extensions | MATCH, WATCH, MOUNTED |
 
 Frames use big-endian integers. A 32-bit remaining length precedes the byte opcode,
-nonzero 32-bit tag and payload. VERSION negotiates revision 6, a maximum frame size
+nonzero 32-bit tag and payload. VERSION negotiates revision 7, a maximum frame size
 between 512 KiB and 1 MiB, and feature bits for watches (1), Snappy (2) and leases (4).
 ATTACH returns the root qid, access mode, enabled features, host, platform, home and
 canonical root as distinct fields. A fixed export takes an empty attachment name and
@@ -126,7 +126,7 @@ reads RPC data. Lease closure cancels outstanding I/O even during the handshake.
 
 The [session](../mount/mount_session.cpp) drops its metadata lock while ordinary
 file, directory and namespace RPCs await replies. The transport schedules tags on
-the executor. Reverse pipes serialize batches with an asynchronous mutex.
+the executor. SSH and pipes share the same concurrent exchange path.
 A pending WATCH pins its LRU entry. The executor installs the tag handler and
 the calling thread publishes the result under the metadata lock. Attachment
 changes still require exclusive access to the namespace.
@@ -162,15 +162,10 @@ with a lease and once per second without one. Lease closure and I/O failures wak
 
 The [operation codes](../mount/sfs.hpp) and [Capy exchange](../mount/sfs_client.hpp)
 define the wire format. Strings have a 32-bit byte length. OPENAT sends base fid, new fid, flags,
-mode and path. On read-only mounts the prefetch flag adds a 64-bit handle to release before
-opening the new path (zero for none). The server may append a complete regular file of up
-to 16 KiB after the attributes. A failed or short speculative read leaves the normal handle
-usable. The client copies the payload into its bounded read cache under the existing watch
-and expiry rules. Larger requests use READ to check for growth. Each read-only inline
-file can defer CLUNK if the session's single release slot is free. The next prefetch
-OPENAT consumes that slot. Detach and disconnect also release it. Windows metadata-only
-opens use WALK. Writable mounts keep explicit CLUNK. With leases, OPENAT can inline a small file
-for a read handle. OPENAT after attributes and DATA after the string carry a 64-bit
+mode and path. CLUNK alone releases a file. With prefetch, the server may append a
+complete regular file of up to 16 KiB after the attributes. A short speculative read
+leaves the handle usable. Windows metadata opens use WALK.
+OPENAT after attributes and DATA after the string carry a 64-bit
 session revision before any inline bytes or EOF marker. Zero denies caching.
 A new revision invalidates all windows. Grants expire 10 ms from request start.
 
@@ -190,14 +185,14 @@ The first miss requests the caller's size. Larger requests retain their normal b
 the buffer into the cache if no invalidation occurred during the transfer.
 Without inline data the first writable read records only position and length. The next
 contiguous request can grow. Unread bytes expire after 10 ms, with no renewal on
-hits. A seek drops the window. Before each WRITE batch, truncating OPENAT or size
-SETATTR, the client clears all eight windows and increments the generation under
-the session lock. This covers aliases, partial writes and lost mutation replies.
+hits. A seek drops the window. On completion of a write, truncating OPENAT or size
+SETATTR, the client clears the read windows and advances the generation once.
+Overlapping reads can return old bytes. A stale generation cannot refill the cache. This covers aliases, partial writes and lost mutation replies.
 Changes from outside the session do not participate in this invalidation.
 
 RENAMEAT takes two directory fids, their names and a replacement flag. UNLINKAT
 distinguishes files from directories. MKDIR returns the created directory attributes.
-SETATTR encodes only selected fields. Each READDIR chunk contains a count followed
+SETATTR always carries size, mode and times. Flags select the fields to apply. Each READDIR chunk contains a count followed
 by name and attribute records. Attributes contain size, mode, access time, modification
 time and qid. READ and WRITE carry a fid, offset and length or bytes.
 
@@ -211,13 +206,13 @@ time and qid. READ and WRITE carry a fid, offset and length or bytes.
   the batch. A rejected watch invalidates the affected cache without failing the file operation.
 - Pipeline up to 64 requests of 256 KiB per batch (16 MiB). Reverse pipes cap batches
   at eight requests to bound outstanding replies. Match replies by ID, including
-  out-of-order reads. File CLUNK and the release in OPENAT remove the binding immediately.
+  out-of-order reads. File CLUNK removes the binding immediately.
   A bulk read keeps its original handle until disk work finishes. In that case
   CLUNK cannot report a later native close error. Mutations can overlap reads.
   A successful write alone makes no durability promise.
 - Treat a lost mutation reply as an unknown outcome. Never retry it automatically.
   Unlike [NFSv4.1 sessions](https://www.rfc-editor.org/rfc/rfc8881#section-2.10.6),
-  v6 has no persistent replay cache. Discard handles and cached state on disconnect.
+  v7 has no persistent replay cache. Discard handles and cached state on disconnect.
 - Keep writable metadata uncached until invalidation is wired up. Do not infer EOF from
   cached size alone. A directory listing is not an atomic snapshot.
 

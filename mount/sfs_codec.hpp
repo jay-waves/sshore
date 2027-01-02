@@ -26,37 +26,10 @@ inline void finish_frame(str &bytes, u32 id) {
 template<class T>
 concept integer = std::same_as<T, u8> || std::same_as<T, u32> || std::same_as<T, u64>;
 
-template<class T, class F>
-constexpr void visit_fields(T &value, F visit) {
-    // For conditional layouts the same visit reads or writes each discriminator first.
-    using M = std::remove_cv_t<T>;
-    if constexpr (std::same_as<M, msg::openat>) {
-        visit(value.base);
-        visit(value.newfid);
-        visit(value.flags);
-        visit(value.mode);
-        visit(value.path);
-        if (value.flags & prefetch) visit(value.release);
-    } else if constexpr (std::same_as<M, msg::setattr>) {
-        visit(value.base);
-        visit(value.path);
-        visit(value.options);
-        visit(value.flags);
-        if (value.flags & attr_size) visit(value.size);
-        if (value.flags & attr_mode) visit(value.mode);
-        if (value.flags & attr_times) {
-            visit(value.atime);
-            visit(value.mtime);
-        }
-    } else {
-        boost::pfr::for_each_field(value, visit);
-    }
-}
-
 // Compute the exact reservation from the same fields used by the encoder.
 constexpr usize wire_size(const auto &message) {
     usize size{};
-    visit_fields(message, [&](const auto &field) {
+    boost::pfr::for_each_field(message, [&](const auto &field) {
         using T = std::remove_cvref_t<decltype(field)>;
         if constexpr (integer<T>) size += sizeof(T);
         else if constexpr (std::same_as<T, block>) size += sizeof(u32) + field.bytes.size();
@@ -83,7 +56,7 @@ inline void encode(str &out, str_view value) { encode(out, block{value, false});
 
 template<class T> requires std::is_class_v<T> && std::is_aggregate_v<T>
 void encode(str &out, const T &message) {
-    visit_fields(message, [&](const auto &field) { encode(out, field); });
+    boost::pfr::for_each_field(message, [&](const auto &field) { encode(out, field); });
 }
 
 template<auto invalid>
@@ -107,7 +80,7 @@ struct reader {
             return {take(length & ~snappy_flag), bool(length & snappy_flag)};
         } else {
             T value;
-            visit_fields(value, [&]<class U>(U &field) { field = read<U>(); });
+            boost::pfr::for_each_field(value, [&]<class U>(U &field) { field = read<U>(); });
             return value;
         }
     }

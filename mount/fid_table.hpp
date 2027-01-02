@@ -180,10 +180,6 @@ public:
             tree.roots.erase(it);
             return;
         }
-        close(id);
-    }
-
-    void close(sfs::fid id) {
         auto removed = refs.extract(id);
         require(!removed.empty(), code::failure);
         // Report native close errors when possible. A pending READ owns final release otherwise.

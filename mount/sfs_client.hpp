@@ -201,8 +201,7 @@ public:
         co_return co_await receive(reader);
     }
 
-    task<results<>> exchange(std::span<request> batch, auto consume, bool serial = false,
-                             usize depth = window) {
+    task<results<>> exchange(std::span<request> batch, auto consume, usize depth = window) {
         if (failed || batch.empty() || batch.size() > window || !depth || depth > window)
             co_return {errors::invalid_argument};
         for (const auto &item : batch) {
@@ -218,8 +217,8 @@ public:
         next += u32(batch.size());
         active.push_back(&self);
         registration registered{*this, self};
-        if (serial || batch.size() == 1) {
-            auto [sent] = co_await send(self, serial ? window : depth);
+        if (batch.size() == 1) {
+            auto [sent] = co_await send(self, depth);
             if (sent) co_return {sent};
             auto [received] = co_await receive(self);
             if (received) co_return {received};

@@ -10,8 +10,8 @@
 namespace ssho::export_server {
 namespace msg = sfs::msg;
 
-inline void validate(const sfs::msg::setattr &change) {
-    const auto options = change.options, flags = change.flags;
+inline attribute_update attributes_of(const msg::setattr &r) {
+    const auto options = r.options, flags = r.flags;
     const auto omit = options & (update::omit_access | update::omit_write);
     const auto protection = options & (update::protect | update::unprotect);
     if ((options & ~update::mask) || omit == (update::omit_access | update::omit_write) ||
@@ -21,12 +21,11 @@ inline void validate(const sfs::msg::setattr &change) {
         (protection && (flags & sfs::attr_mode)))
         throw failure{code::malformed};
     require(!(flags & ~sfs::snapshot_fields), code::unsupported);
-    require(change.size <= INT64_MAX, code::failure);
-}
-
-inline attribute_update attributes_of(const msg::setattr &r) {
     attribute_update change{};
-    if (r.flags & sfs::attr_size) change.size = r.size;
+    if (flags & sfs::attr_size) {
+        require(r.size <= INT64_MAX, code::failure);
+        change.size = r.size;
+    }
     if (r.flags & sfs::attr_mode) change.mode = r.mode;
     if (r.flags & sfs::attr_times) {
         if (!(r.options & update::omit_access)) change.atime = r.atime;
@@ -144,11 +143,6 @@ struct sfs_session {
     }
 
     reply openat(msg::openat request) {
-        // The piggybacked CLUNK takes effect even if OPENAT is denied.
-        if (request.release) {
-            require(tree.read_only && request.release != request.base, code::failure);
-            fids.close(request.release);
-        }
         require(!tree.read_only || !request.needs_write(), code::denied);
         fids.check_new(request.newfid);
         if (request.flags & sfs::prefetch)

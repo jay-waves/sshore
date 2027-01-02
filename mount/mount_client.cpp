@@ -26,7 +26,7 @@ bool mount_client::uses_windows_paths() const { return impl->mounts.windows_path
 bool mount_client::read_write() const { return impl->mounts.writable; }
 
 void mount_client::initialize(str_view name, str_view key) {
-    const auto root = impl->fids.next++;
+    const auto root = impl->next_fid++;
     arr batch{sfs::negotiate(!impl->mounts.writable, true, true),
               request(msg::attach{root, u8(impl->mounts.writable), name})};
     if (impl->exchange(batch, [&](u32 i, response &r) {

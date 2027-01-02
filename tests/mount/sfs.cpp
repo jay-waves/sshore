@@ -7,7 +7,7 @@ using namespace ssho;
 static_assert(sfs::wire_size(sfs::msg::read{}) == 20);
 static_assert(sfs::wire_size(sfs::metadata{}) == 33);
 
-TEST_CASE("shoreFS v6 rename matches the wire bytes and borrows names") {
+TEST_CASE("shoreFS rename matches the wire bytes and borrows names") {
     using namespace std::literals;
     constexpr auto wire = "\0\0\0\x21\x4a\x01\x02\x03\x04"
                           "\0\0\0\0\0\0\0\x07\0\0\0\x01" "a"
@@ -34,7 +34,7 @@ TEST_CASE("shoreFS v6 rename matches the wire bytes and borrows names") {
     CHECK_THROWS_AS(in.decode<sfs::msg::renameat>(), std::runtime_error);
 }
 
-TEST_CASE("shoreFS v6 write preserves big-endian offsets and flagged binary data") {
+TEST_CASE("shoreFS write preserves big-endian offsets and flagged binary data") {
     using namespace std::literals;
     constexpr auto wire = "\0\0\0\x1c\x76\0\0\0\x07"
                           "\0\0\0\0\0\0\0\x01\x01\x02\x03\x04\x05\x06\x07\x08"
@@ -50,17 +50,17 @@ TEST_CASE("shoreFS v6 write preserves big-endian offsets and flagged binary data
     CHECK(data.bytes == "a\0b"sv);
 }
 
-TEST_CASE("shoreFS sparse updates encode only the selected target and fields") {
+TEST_CASE("shoreFS SETATTR carries a fixed field set after the target") {
     sfs::msg::setattr update_by_path{.base = 7, .path = "a", .flags = sfs::attr_mode, .mode = 0644};
     sfs::msg::setattr update_by_handle{.base = 42,
         .flags = sfs::attr_size | sfs::attr_times, .size = 9, .atime = 1, .mtime = 2};
     str bytes;
     sfs::encode(bytes, update_by_path);
-    CHECK(bytes.size() == 25);
+    CHECK(bytes.size() == 41);
     CHECK(bytes.size() == sfs::wire_size(update_by_path));
     bytes.clear();
     sfs::encode(bytes, update_by_handle);
-    CHECK(bytes.size() == 36);
+    CHECK(bytes.size() == 40);
     sfs::reader<sfs::invalid_reply> in{bytes};
     auto change = in.decode<sfs::msg::setattr>();
     CHECK(change.base == 42);
@@ -223,7 +223,7 @@ TEST_CASE("shoreFS refills a read slot before the oldest reply arrives") {
         }
         order.push_back(i);
     };
-    CHECK(run(context, peer.exchange(batch, consume, false, 2)) == 0);
+    CHECK(run(context, peer.exchange(batch, consume, 2)) == 0);
     CHECK(order == vec<u32>{1, 2, 0});
 }
 

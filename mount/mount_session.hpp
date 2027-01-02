@@ -13,7 +13,6 @@
 #include <chrono>
 #include <condition_variable>
 #include <cstring>
-#include <deque>
 #include <functional>
 #include <list>
 #include <map>
@@ -130,27 +129,6 @@ public:
     void acknowledge(opening &, mount_loop::rpc &, u32 tag, response &);
     void finish(opening &);
 };
-struct fid_record {
-    file_id handle, scope;
-    qid identity;
-    str watch_path;
-    bool inline_read{};
-    fid_record *next{};
-    inode_key key() const { return {scope, identity.path}; }
-};
-
-// Stable storage. Session admission protects reuse. Only destructor handoff
-// and the shared prefetch wakeup need the work mutex.
-struct fid_lifetime {
-    file_id next{1}, pending_close{};
-    std::deque<fid_record> storage;
-    fid_record *available{};
-    std::mutex mutex;
-    std::condition_variable_any ready;
-    fid_record *retired{};
-
-    void retire(fid_record *);
-};
 } // namespace mount_detail
 
 struct mount_client::state {
@@ -160,6 +138,8 @@ struct mount_client::state {
     struct transfer;
     struct background_work {
         state &remote;
+        std::mutex mutex;
+        std::condition_variable_any ready;
         directory_prefetch directories;
         vec<std::jthread> workers;
 
@@ -173,10 +153,8 @@ struct mount_client::state {
     session_queue queue;
     mount_cache cache;
     mount_detail::subscriptions watches{mounts, cache};
-    mount_detail::fid_lifetime fids;
+    file_id next_fid{1};
     void bind_file(file &, file_id, file_id scope, str_view parent, const attrs &, u64 epoch);
-    file_id release(mount_detail::fid_record *);
-    void drain_retired(session_queue::lease &);
     int exchange(std::span<sfs::request>, const callback &, session_queue::lease * = nullptr);
     int call(sfs::request, const callback & = {}, session_queue::lease * = nullptr);
     int call(opt<sfs::request>, sfs::request, const callback &, session_queue::lease * = nullptr);
@@ -191,10 +169,10 @@ struct mount_client::state {
     using address = mount_detail::address;
     expected<address, int> resolve_name(name entry) const {
         if (!entry.dir) return mounts.locate(entry.path);
-        if (!entry.dir->pin) return std::unexpected(-EBADF);
+        if (!entry.dir->handle) return std::unexpected(-EBADF);
         if (entry.dir->impl != this) return std::unexpected(-EXDEV);
         if (entry.path.starts_with('/')) return std::unexpected(-EINVAL);
-        return address{entry.dir->pin->handle, entry.path};
+        return address{entry.dir->handle, entry.path};
     }
     address route(address target) const { return target.base ? target : mounts.locate(target.path); }
     int update_attributes(address, attribute_update, attrs *);
@@ -203,14 +181,9 @@ struct mount_client::state {
         watches.apply();
         return true;
     }
-    int walk(name, file &, attrs *, listing *);
     static bool read_entries(response &, listing *, std::stop_token);
     int read_directory(session_queue::lease &, address, listing *, std::stop_token, opt<sfs::request>);
     list_result load_list(name, std::stop_token = {});
-    void namespace_changed() {
-        watches.invalidate();
-        cache.invalidate_reads();
-    }
     // Stop workers, then the RPC listener, before destroying the state they use.
     mount_loop::rpc rpc;
     box<background_work> background;

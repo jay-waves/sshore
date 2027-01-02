@@ -23,14 +23,10 @@ Core calls go from platform adapters to [file](../mount/mount_file.cpp),
 [directory](../mount/mount_directory.cpp), [attributes](../mount/mount_attributes.cpp)
 and [namespace](../mount/mount_namespace.cpp) operations, then through the session to
 [RPC](../mount/sfs_client.hpp) and I/O. The codec works on wire types and byte buffers. The cache owns
-values and numeric keys. It never owns an open file or the loop. The WinFsp metadata
-pool shares metadata handles among callers. Concurrent misses WALK independently and
-publish at most one handle per path after checking the cache epoch.
-
-Each client file exclusively holds one stable record from the session. Explicit close
-returns the record and sends its numeric fid. Destruction hands the record to the
-batch CLUNK queue without allocating. Reusing storage never reuses a wire fid.
-The session retains storage up to the peak number of live and queued records.
+values and numeric keys. It never owns an open file or the loop. Each client file owns one fid by value.
+Explicit close sends CLUNK and reports the result. Destruction on a filesystem caller
+thread closes an unclaimed fid through the same RPC and discards any error.
+The session and its runner must outlive every file.
 
 Workers and retained callbacks borrow session state. Stop workers, cancel and join
 the listener, then destroy subscription and cache state. Keep the loop alive until then.
@@ -113,8 +109,8 @@ after a stop request, the service terminates it.
 ## Request scheduling during bulk transfers
 
 The [RPC loop](../mount/mount_loop.cpp) schedules exchanges on the connection.
-Direct SSH requests overlap without a client-wide read drain. Attach and detach still
-serialize namespace changes. An asynchronous mutex serializes reverse pipe batches.
+SSH and reverse pipes share the same tag router. Attach and detach serialize
+namespace changes.
 The [tag router](../mount/sfs_client.hpp) admits up to 64 requests and replenishes capacity
 on terminal replies. Bulk transfers adapt between 2 and 16 MiB over SSH and use at most
 2 MiB on reverse pipes.
@@ -151,8 +147,8 @@ See [mount verification](../BUILD.md#mount-verification) for real filesystem tes
 
 Read-only attributes expire after one second and directory listings after five seconds.
 An opened directory checks its attachment and qid before reusing a named snapshot.
-WinFsp shares up to 64 read-only attribute handles for five seconds. Active references
-keep their original file identity after eviction.
+WinFsp metadata opens own independent walked fids. FUSE walks each real directory
+before listing its fid. Only virtual grant ancestors need path-based enumeration.
 
 Read-only mounts [prefetch](../mount/mount_directory.cpp) up to ten visible subdirectories.
 Four workers share the session queue and yield to foreground requests. Larger directories

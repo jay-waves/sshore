@@ -141,7 +141,6 @@ struct rpc_server {
 
     template<class M, auto F> reply invoke(input in, reply_stream &stream) {
         auto request = in.read<M>();
-        if constexpr (std::same_as<M, msg::setattr>) validate(request);
         in.finish();
         if constexpr (requires { requires M::mutating; }) require(!service.tree.read_only, code::denied);
         if constexpr (std::same_as<M, msg::write>) unpack(request.data);

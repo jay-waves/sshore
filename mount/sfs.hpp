@@ -4,7 +4,7 @@
 #include "file_types.hpp"
 
 namespace ssho::sfs {
-inline constexpr u32 protocol = 6;
+inline constexpr u32 protocol = 7;
 inline constexpr u32 first_tag = 1;
 using fid = u64;
 inline constexpr fid root_fid = 0;
@@ -64,7 +64,6 @@ struct openat {
     fid base, newfid;
     u32 flags, mode;
     str_view path;
-    fid release{};
     constexpr bool needs_write() const { return flags & sfs::write; }
 };
 struct read {
