@@ -3,6 +3,11 @@
 #include "file_types.hpp"
 
 namespace ssho {
+struct filesystem_space {
+    u64 f_bsize, f_frsize, f_blocks, f_bfree, f_bavail;
+    u64 f_files, f_ffree, f_favail, f_namemax;
+};
+
 struct attrs {
     u64 filesize;
     u32 mtime;

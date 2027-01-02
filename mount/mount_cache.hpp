@@ -255,6 +255,57 @@ class metadata_cache {
             erase(it->second);
     }
 };
+// Only the caller holding session admission publishes or invalidates cached data.
+struct mount_cache {
+    metadata_cache metadata;
+    struct watched_file { inode_key key; str watch_path; };
+    hash_map<u64, watched_file> watched_files;
+    u64 generation{}, read_version{};
+    filesystem_space volume{};
+    steady_clock::time_point volume_expires{};
+    read_cache<u64> reads;
+
+    void bind(u64 id, inode_key key, str_view parent, const attrs &info, u64 epoch) {
+        if (epoch == generation) metadata.remember_inode(key, info);
+        else metadata.forget(key);
+        watched_files.emplace(id, watched_file{key, str(parent)});
+    }
+
+    void forget(u64 handle) {
+        // Closing one fid must not evict attributes shared by another open of this qid.
+        watched_files.erase(handle);
+        reads.forget(handle);
+    }
+
+    void invalidate(str_view wire, bool include_parent = true) {
+        ++generation;
+        metadata.invalidate(wire, include_parent);
+        for (const auto &[fid, binding] : watched_files) {
+            if (mount_subtree(wire, binding.watch_path)) {
+                reads.forget(fid);
+                metadata.forget(binding.key);
+            }
+        }
+        volume_expires = {};
+    }
+
+    bool accept_grant(u64 version) {
+        if (!version || version < read_version) return false;
+        if (version != read_version) {
+            reads.clear();
+            read_version = version;
+        }
+        return true;
+    }
+
+    void invalidate_reads() {
+        // Different handles and hard links may refer to the same file. Invalidate
+        // before sending, including when only part of a batch ultimately succeeds.
+        ++generation;
+        reads.clear();
+    }
+};
+
 // The session work mutex protects selection and dequeue. No I/O runs here.
 class directory_prefetch {
     static constexpr usize limit = 10;

@@ -1,5 +1,50 @@
 # SSH import filesystem
 
+## Ownership
+
+See also [tunnel ownership](tunnel.md#ownership). An owner controls destruction. A borrower must finish first. The two worker processes
+exchange messages only. Neither can retain an object in the other process.
+
+| Owner | Owns | Borrows |
+| --- | --- | --- |
+| Mount worker | [loop](../mount/mount_loop.hpp), client and adapter lifetime | SSH channel and context supplied by the launcher |
+| FUSE or WinFsp open | [file](../mount/mount_client.hpp) and/or immutable directory snapshot | client until close |
+| [Client session](../mount/mount_session.hpp) | attachments, cache, subscriptions, RPC client, background workers | loop and transport |
+| [Subscriptions](../mount/mount_session.cpp) | directory LRU and dirty flags | attachment routing and cache |
+| [RPC client](../mount/mount_loop.cpp) | tag router, pipe adapter, WATCH listener | batch and callback until completion |
+| [Export entry](../mount/export_main.cpp) | export session | context and optional SSH channel |
+| [serve_export](../mount/mount_server.cpp) | export link and RPC server | export session |
+| RPC server | disk executor, bounded read slots and subscriptions | export link and session |
+| [Export session](../mount/sfs_session.hpp) | export tree and fid table | none from the mount client |
+| [Fid table](../mount/fid_table.hpp) | walked nodes, opened handles and claims | stable attachment roots in the tree |
+
+Core calls go from platform adapters to [file](../mount/mount_file.cpp),
+[directory](../mount/mount_directory.cpp), [attributes](../mount/mount_attributes.cpp)
+and [namespace](../mount/mount_namespace.cpp) operations, then through the session to
+[RPC](../mount/sfs_client.hpp) and I/O. The codec works on wire types and byte buffers. The cache owns
+values and numeric keys. It never owns an open file or the loop. The WinFsp metadata
+pool is an adapter exception that explicitly shares open handles among callers.
+
+Workers and retained callbacks borrow session state. Stop workers, cancel and join
+the listener, then destroy subscription and cache state. Keep the loop alive until then.
+On the exporter, retire disk borrows before removing their fid or attachment.
+
+### Buffer lifetime
+
+- A tag borrows its flight through the terminal frame. WATCH then retains a callback
+  with a separate lifetime. A request arena cannot own its dirty flag.
+- Each [file operation](../mount/mount_file.cpp) reuses its request vector and compression
+  scratch space across transfer windows. Their capacity is released when the call ends.
+- A bulk read slot pins one fid and owns reusable reply storage. The disk job borrows
+  the opened file. The slot becomes available after output completes or the job fails.
+  The fid table keeps sole authority to close the native handle.
+- Read windows track consumption per fid. Read-only inode attributes use attachment
+  and qid.path. Closing a fid leaves shared attributes intact. Directory snapshots
+  can outlive LRU eviction. These caches have
+  different invalidation rules and must not share a single eviction counter.
+- The client invalidates read windows before and after a write or size change. A read
+  that overlaps the change may return its bytes, but cannot republish an older window.
+
 ## Path selection and startup
 
 The first SSH import starts one [mount worker](../mount/mount_main.cpp) and one remote
@@ -56,9 +101,9 @@ after a stop request, the service terminates it.
 
 ## Request scheduling during bulk transfers
 
-The [RPC loop](../mount/mount_loop.cpp) owns the connection. Direct SSH reads, attribute
-queries and independent read opens can overlap on both mount modes. A WATCH prefix,
-mutation or close requires exclusive access. Reverse pipe exchanges stay serialized.
+The [RPC loop](../mount/mount_loop.cpp) schedules exchanges on the connection.
+Direct SSH requests overlap without a client-wide read drain. Attach and detach still
+serialize namespace changes. An asynchronous mutex serializes reverse pipe batches.
 The [tag router](../mount/sfs_client.hpp) admits up to 64 requests and replenishes capacity
 on terminal replies. Bulk transfers adapt between 2 and 16 MiB over SSH and use at most
 2 MiB on reverse pipes.
@@ -83,8 +128,8 @@ read completes. Neither platform needs a timer for idle subscriptions.
 Each bulk READ holds one of eight slots through the last byte of its reply. Disk workers
 read and compress blocks. Only one bulk writer at a time can enter the shared output queue,
 so lookups and notifications can pass the rest of a batch. Independent read opens,
-WALK and GETATTR can pass pending disk reads. Mutations and close wait for
-earlier reads. Small reads, metadata operations and filesystem writes still run synchronously
+WALK, GETATTR and writes can pass pending disk reads. CLUNK waits for its fid.
+Revoking an attachment drains all outstanding reads. Small reads, metadata operations and filesystem writes still run synchronously
 on the session executor and can delay other work on slow storage.
 
 See [mount verification](../BUILD.md#mount-verification) for real filesystem tests and
@@ -97,7 +142,7 @@ An opened directory checks its attachment and qid before reusing a named snapsho
 WinFsp shares up to 64 read-only attribute handles for five seconds. Active references
 keep their original file identity after eviction.
 
-Read-only mounts [prefetch](../mount/mount_client.cpp) up to ten visible subdirectories.
+Read-only mounts [prefetch](../mount/mount_directory.cpp) up to ten visible subdirectories.
 Four workers share the session queue and yield to foreground requests. Larger directories
 only prefetch children visited in the last 30 days. Direct daemon mounts keep hashed visits
 in the user's cache by account, SSH destination, user and export root. Reverse mounts use

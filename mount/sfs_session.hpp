@@ -143,20 +143,18 @@ struct sfs_session {
         return fids.walk(request.base, request.newfid, request.path);
     }
 
-    template<class M> void authorize(const M &request) {
-        require(!tree.read_only || !request.needs_write(), code::denied);
-    }
-
     reply openat(msg::openat request) {
         // The piggybacked CLUNK takes effect even if OPENAT is denied.
         if (request.release) {
             require(tree.read_only && request.release != request.base, code::failure);
             fids.close(request.release);
         }
-        authorize(request);
+        require(!tree.read_only || !request.needs_write(), code::denied);
         fids.check_new(request.newfid);
         if (request.flags & sfs::prefetch)
             require((tree.read_only || leases) && request.flags == (sfs::read | sfs::prefetch));
+        if ((!request.base || request.path.empty()) && tree.children(request.base, request.path))
+            throw failure{code::is_directory};
         auto loc = fids.resolve(request.base, request.path);
         const bool prefetch = request.flags & sfs::prefetch;
         const auto flags = request.flags & ~sfs::prefetch;
@@ -270,9 +268,7 @@ struct sfs_session {
         return out;
     }
 
-    void clunk(msg::clunk request) { fids.clunk(request.handle); }
-
-    reply read(open_file &item, msg::read request, str storage) const {
+    reply read(open_file &item, msg::read request, u64 grant_version, str storage) const {
         const auto offset = request.offset;
         auto len = std::min(request.length, transfer_block);
         reply out(sfs::result::data, std::move(storage));
@@ -289,7 +285,7 @@ struct sfs_session {
         const auto n = *received;
         if (!n && len)
             return status(code::eof);
-        if (leases) out.add(len <= read_limit && item.claim->available() ? revision : 0);
+        if (leases) out.add(len <= read_limit && item.claim->available() ? grant_version : 0);
         // A hint can suppress a size query, never assert EOF. Recheck the
         // same handle at the boundary so a later append stays visible.
         std::atomic_ref hint(item.extent_hint);

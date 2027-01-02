@@ -1,7 +1,9 @@
 #include "mount_loop.hpp"
 #include "sfs_client.hpp"
 #include "ssh_channel_stream.hpp"
+#include <boost/capy/ex/async_mutex.hpp>
 #include <atomic>
+#include <mutex>
 #include <semaphore>
 #include <variant>
 
@@ -31,10 +33,19 @@ struct mount_loop::rpc::impl {
     pipe_stream pipe;
     std::variant<sfs::client<pipe_stream>, sfs::client<ssh_channel_stream>> peer;
     std::atomic_bool failed{};
-    std::atomic<usize> readers{};
+    capy::async_mutex pipe_writer;
     std::stop_source reader_stop;
     std::binary_semaphore reader_done{0};
     bool listening{};
+
+    // Keep the callback in the coroutine frame through writer admission.
+    task<results<>> pipe_exchange(std::span<sfs::request> batch,
+                                  std::function<void(u32, sfs::response)> consume, usize depth) {
+        auto [ec] = co_await pipe_writer.lock();
+        if (ec) co_return {ec};
+        std::lock_guard lock(pipe_writer, std::adopt_lock);
+        co_return co_await std::get<0>(peer).exchange(batch, std::move(consume), true, depth);
+    }
 
     explicit impl(mount_loop &loop)
         : loop(loop), pipe{{loop}}, peer(std::in_place_index<0>, pipe) {}
@@ -72,20 +83,12 @@ void mount_loop::rpc::retain(u32 tag, std::function<void(sfs::response)> consume
 
 bool mount_loop::rpc::exchange(std::span<sfs::request> batch,
                                std::function<void(u32, sfs::response)> consume,
-                               usize depth, std::unique_lock<std::mutex> *shared) {
-    const bool ssh = over_ssh();
-    if (!ssh) shared = nullptr;
-    auto &readers = link->readers;
-    if (!shared) {
-        // The caller holds admission. Earlier readers return their tickets
-        // before reacquiring it, so a mutation cannot deadlock with them.
-        for (auto n = readers.load(); n; n = readers.load()) readers.wait(n);
-    }
+                               usize depth) {
     if (!connected()) return false;
+    const bool ssh = over_ssh();
     auto work = [&] {
-        return std::visit([&](auto &peer) {
-            return peer.exchange(batch, std::move(consume), !ssh, depth);
-        }, link->peer);
+        if (ssh) return std::get<1>(link->peer).exchange(batch, std::move(consume), false, depth);
+        return link->pipe_exchange(batch, std::move(consume), depth);
     };
     std::binary_semaphore done{0};
     link->loop.submit_rpc(work, ssh, [this, &done](auto result) noexcept {
@@ -95,15 +98,7 @@ bool mount_loop::rpc::exchange(std::span<sfs::request> batch,
         }
         done.release();
     });
-    if (shared) {
-        ++readers;
-        shared->unlock();
-    }
     done.acquire();
-    if (shared) {
-        if (--readers == 0) readers.notify_one();
-        shared->lock();
-    }
     return connected();
 }
 } // namespace ssho

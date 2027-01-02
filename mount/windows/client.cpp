@@ -38,6 +38,8 @@ metadata describe(const attrs &a, bool writable) {
 }
 
 NTSTATUS status(int rc) {
+    if (rc == -EISDIR) return STATUS_FILE_IS_A_DIRECTORY;
+    if (rc == -ENOTDIR) return STATUS_NOT_A_DIRECTORY;
     if (rc == -ENOENT)
         return STATUS_OBJECT_NAME_NOT_FOUND;
     if (rc == -EACCES)
@@ -131,59 +133,50 @@ struct context {
         mount_client::file &object() { return metadata ? *metadata : handle; }
     };
 
+    int bind(const request &r, opened &file, attrs &info) {
+        auto path = path_of(r.name);
+        const bool create = r.op == op::Create;
+        const bool dir = r.options & FILE_DIRECTORY_FILE;
+        const bool regular = r.options & FILE_NON_DIRECTORY_FILE;
+        const auto write = r.access & (FILE_WRITE_DATA | FILE_APPEND_DATA);
+        if (!remote.read_write() && (create || (write && !dir))) return -EROFS;
+
+        if (create && dir) {
+            if (int rc = remote.mkdir(path, 0777)) return rc;
+        } else if (!dir && (create || write || (r.access & FILE_READ_DATA) ||
+                            (remote.read_write() && (r.access & FILE_WRITE_ATTRIBUTES)))) {
+            int flags = write ? (r.access & FILE_READ_DATA ? O_RDWR : O_WRONLY) : O_RDONLY;
+            if (write == FILE_APPEND_DATA) flags |= O_APPEND;
+            if (create) flags |= O_CREAT | O_EXCL;
+            int rc = remote.open(path, file.handle, flags, 0666, &info);
+            if (!rc) {
+                file.writable = write != 0;
+                file.append_only = write == FILE_APPEND_DATA;
+                return 0;
+            }
+            // FILE_READ_DATA and FILE_LIST_DIRECTORY share a bit.
+            if (rc != -EISDIR || regular || create) return rc;
+        }
+
+        constexpr auto query = FILE_READ_ATTRIBUTES | FILE_READ_EA | READ_CONTROL | SYNCHRONIZE;
+        const bool pooled = !dir && !remote.read_write() && (r.access & FILE_READ_ATTRIBUTES) &&
+                            !(r.access & ~query);
+        int rc = pooled ? pool.acquire(path, file.metadata, info)
+                        : remote.walk(path, file.handle, &info);
+        if (rc == -EOPNOTSUPP) {
+            if (int error = remote.stat(path, info)) return error;
+            if (!info.directory) return rc;
+            file.virtual_path = std::move(path);
+        } else if (rc) return rc;
+        if (regular && info.directory) return -EISDIR;
+        if ((dir || write || (r.access & FILE_READ_DATA)) && !info.directory) return -ENOTDIR;
+        return 0;
+    }
+
     NTSTATUS open(request &r, PVOID *slot) {
         auto file = std::make_unique<opened>();
-        const bool create = r.op == op::Create;
-        auto path = path_of(r.name);
-        const bool dir = r.options & FILE_DIRECTORY_FILE;
-        const auto write = r.access & (FILE_WRITE_DATA | FILE_APPEND_DATA);
-        if (!remote.read_write() && (create || (write && !dir)))
-            return STATUS_MEDIA_WRITE_PROTECTED;
         attrs info{};
-        const bool data = !dir && (create || write || (r.access & FILE_READ_DATA) ||
-                                   (remote.read_write() && (r.access & FILE_WRITE_ATTRIBUTES)));
-        if (create && dir) {
-            if (int rc = remote.mkdir(path, 0777))
-                return status(rc);
-        } else if (!create && data) {
-            // FILE_READ_DATA also means FILE_LIST_DIRECTORY. OPENAT only opens files.
-            if (int rc = remote.stat(path, info))
-                return status(rc);
-        }
-        file->append_only = write == FILE_APPEND_DATA;
-        if (data && !info.directory) {
-            int flags = write ? (r.access & FILE_READ_DATA ? O_RDWR : O_WRONLY) : O_RDONLY;
-            if (file->append_only)
-                flags |= O_APPEND;
-            if (create)
-                flags |= O_CREAT | O_EXCL;
-            if (int rc = remote.open(path, file->handle, flags, 0666, &info))
-                return status(rc);
-            file->writable = write;
-        } else {
-            constexpr auto query = FILE_READ_ATTRIBUTES | FILE_READ_EA | READ_CONTROL | SYNCHRONIZE;
-            const bool pooled = !dir && !remote.read_write() && (r.access & FILE_READ_ATTRIBUTES) &&
-                                !(r.access & ~query);
-            const auto expected = info.id.path;
-            int rc = pooled ? pool.acquire(path, file->metadata, info)
-                            : remote.walk(path, file->handle, &info);
-            if (rc == -EOPNOTSUPP) {
-                // Only synthetic directories can be opened without a backing fid.
-                if (!data) {
-                    if (int error = remote.stat(path, info)) return status(error);
-                    if (!info.directory) return STATUS_NOT_SUPPORTED;
-                }
-                file->virtual_path = std::move(path);
-            } else if (rc) {
-                return status(rc);
-            } else if (data && info.id.path != expected) {
-                return STATUS_OBJECT_NAME_NOT_FOUND;
-            }
-            if (info.directory && (r.options & FILE_NON_DIRECTORY_FILE))
-                return STATUS_FILE_IS_A_DIRECTORY;
-            if (!info.directory && (dir || data))
-                return STATUS_NOT_A_DIRECTORY;
-        }
+        if (int rc = bind(r, *file, info)) return status(rc);
         file->directory = info.directory;
         r.info = describe(info, remote.read_write());
         *slot = file.release();

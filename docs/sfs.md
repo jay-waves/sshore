@@ -19,8 +19,8 @@ Once mounted, MOUNTED announces the local path on the same stream.
 
 ## Implementation boundaries
 
-- [mount_client](../mount/mount_client.cpp) owns file references, namespace operations,
-  cache policy and foreground admission. Its workers stop before RPC shutdown.
+- [mount_client](../mount/mount_client.cpp) establishes the session. See
+  [mount ownership](mount.md#ownership) for operation modules and teardown.
 - [mount_loop](../mount/mount_loop.cpp) owns the client connection, submission,
   deadlines, cancellation and idle WATCH listener. Both endpoints use the buffered
   input adapter in [mount_io](../mount/mount_io.hpp).
@@ -32,9 +32,12 @@ Once mounted, MOUNTED announces the local path on the same stream.
 
 ## Serving requests
 
-The [v6 schema](../mount/sfs.hpp) declares each opcode, success replies and request
-fields once. It generates the request aggregates, client reply checks and server bindings.
-An RPC row binds the [filesystem method](../mount/sfs_session.hpp) with the same name.
+The [v6 schema](../mount/sfs.hpp) defines typed aggregates and permitted replies.
+The codec walks ordinary fields with Boost.PFR. OPENAT and SETATTR have conditional tails.
+The exporter builds its dispatch table at compile time from the argument types of
+[filesystem methods](../mount/sfs_session.hpp). Lifetime and stream operations run in the
+exporter loop. OPENAT reports a directory with STATUS 24 so WinFsp can use WALK when
+the caller accepts directories. Ordinary file opens need no preliminary GETATTR.
 The [export tree](../mount/export_tree.hpp) selects a grant and resolves names under its root.
 RENAMEAT requires both names to share a root. Virtual directories represent ancestors of grants.
 
@@ -121,10 +124,12 @@ reads RPC data. Lease closure cancels outstanding I/O even during the handshake.
 
 ### Admission and reply routing
 
-The [client](../mount/mount_client.cpp) releases its state lock during independent
-direct SSH reads, attribute queries and read opens. It rechecks cache state on return.
-The [loop](../mount/mount_loop.cpp) drains shared exchanges for mutations, close,
-WATCH setup and pipe traffic. Only calling threads wait on this barrier.
+The [session](../mount/mount_session.cpp) drops its metadata lock while ordinary
+file, directory and namespace RPCs await replies. The transport schedules tags on
+the executor. Reverse pipes serialize batches with an asynchronous mutex.
+A pending WATCH pins its LRU entry. The executor installs the tag handler and
+the calling thread publishes the result under the metadata lock. Attachment
+changes still require exclusive access to the namespace.
 
 The stream owns [64 tags](../mount/sfs.hpp) worth of in-flight capacity. A terminal
 reply releases one slot. A streaming reply keeps its slot through the final frame.
@@ -180,7 +185,7 @@ In both modes, consecutive reads of at least 4 KiB on the same handle can double
 the request size up to one 256 KiB transfer block. A writable stream that consumes a full prefetch
 within the first quarter of its lease can quadruple the next request up to the same cap.
 The first miss requests the caller's size. Larger requests retain their normal batching. The
-[client](../mount/mount_client.cpp) returns only the requested prefix and moves
+[file handle](../mount/mount_file.cpp) returns only the requested prefix and moves
 the buffer into the cache if no invalidation occurred during the transfer.
 Without inline data the first writable read records only position and length. The next
 contiguous request can grow. Unread bytes expire after 10 ms, with no renewal on
@@ -201,12 +206,12 @@ time and qid. READ and WRITE carry a fid, offset and length or bytes.
   attributes with each name. Keep the cursor on the exporter. Bound each page and let
   stream backpressure limit outstanding bytes. Discard incomplete listings on error.
 - Submit WATCH before the dependent GETATTR, READDIR, OPENAT or READ in the same batch.
-  Match the acknowledgement independently and drain both replies before releasing the
-  session. A rejected watch invalidates the affected cache without failing the file operation.
+  Match the acknowledgement independently and drain both replies before returning
+  the batch. A rejected watch invalidates the affected cache without failing the file operation.
 - Pipeline up to 64 requests of 256 KiB per batch (16 MiB). Reverse pipes cap batches
   at eight requests to bound outstanding replies. Match replies by ID, including
-  out-of-order reads. Drain reads before mutations, barriers and close. A successful write
-  alone makes no durability promise.
+  out-of-order reads. CLUNK waits for the affected fid. Mutations can overlap reads.
+  A successful write alone makes no durability promise.
 - Treat a lost mutation reply as an unknown outcome. Never retry it automatically.
   Unlike [NFSv4.1 sessions](https://www.rfc-editor.org/rfc/rfc8881#section-2.10.6),
   v6 has no persistent replay cache. Discard handles and cached state on disconnect.

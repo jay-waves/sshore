@@ -62,7 +62,7 @@ public:
 };
 
 // The loop owns transport execution. A mounted session owns one RPC lifetime.
-// Only filesystem caller threads may wait for completion or a mutation barrier.
+// Only filesystem caller threads wait for completion.
 class mount_loop::rpc {
     struct impl;
     box<impl> link;
@@ -74,7 +74,7 @@ public:
     bool over_ssh() const;
     bool connected() const;
     bool exchange(std::span<sfs::request>, std::function<void(u32, sfs::response)>,
-                  usize depth, std::unique_lock<std::mutex> *shared);
+                  usize depth);
     void listen();
     void retain(u32 tag, std::function<void(sfs::response)>);
 };

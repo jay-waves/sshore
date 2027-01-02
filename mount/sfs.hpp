@@ -15,7 +15,7 @@ inline constexpr u32 snapshot_fields = attr_size | attr_mode | attr_times;
 
 namespace code {
 inline constexpr u32 ok = 0, eof = 1, missing = 2, denied = 3, failure = 4,
-                     malformed = 5, unsupported = 8, exists = 11;
+                     malformed = 5, unsupported = 8, exists = 11, is_directory = 24;
 }
 
 enum class view : u8 { follow, link, canonical, target };
@@ -31,69 +31,151 @@ struct block { str_view bytes; bool compressed; };
 struct negotiated { u32 revision, msize; u8 features; };
 struct attached { qid id; u8 writable, features; str_view host, platform, home, root; };
 
-// Every path operand names a starting fid. Empty names address the fid itself.
-// The schema owns both wire layouts and dispatch. Session methods own scheduling.
-#define SSHO_SFS_SCHEMA(RPC, SESSION) \
-    SESSION(version, 100, negotiated, negotiated, false, u32 revision, msize; u8 features;) \
-    SESSION(attach, 104, attached, attached, false, fid root; u8 writable; str_view name;) \
-    SESSION(flush, 108, status, status, false, u32 oldtag;) \
-    RPC(walk, 110, walked, walked, false, fid base, newfid; str_view path;) \
-    SESSION(openat, 12, attrs, attrs, flags & sfs::write, fid base, newfid; u32 flags, mode; \
-        str_view path; fid release{};) \
-    SESSION(read, 116, data, data, false, fid handle; u64 offset; u32 length;) \
-    RPC(write, 118, status, status, true, fid handle; u64 offset; block data;) \
-    RPC(clunk, 120, status, status, false, fid handle;) \
-    RPC(statfs, 8, extended, extended, false, fid handle;) \
-    RPC(getattr, 24, attrs, name, false, fid base; str_view path; u8 mode{};) \
-    RPC(setattr, 26, attrs, attrs, true, fid base{}; str_view path{}; u32 options{}, flags{}; \
-        u64 size{}; u32 mode{}, atime{}, mtime{};) \
-    RPC(readdir, 40, chunk, end, false, fid base; str_view path;) \
-    RPC(fsync, 50, status, status, true, fid handle;) \
-    RPC(lock, 52, locked, locked, false, fid handle; u8 type; u64 start, length;) \
-    RPC(mkdir, 72, attrs, attrs, true, fid base; str_view path; u32 mode{0700};) \
-    RPC(renameat, 74, status, status, true, fid source; str_view from; fid dest; str_view to; u8 replace;) \
-    RPC(unlinkat, 76, status, status, true, fid base; str_view path; u8 directory;) \
-    SESSION(watch, 200, subscribed, subscribed, false, fid base; str_view path;) \
-    SESSION(mounted, 202, extended, extended, false, str_view point;) \
-    RPC(match, 204, extended, extended, false, fid base; str_view path, digest;)
-
 enum class op : u8 {
-#define SFS_ID(name, id, ...) name = id,
-    SSHO_SFS_SCHEMA(SFS_ID, SFS_ID)
-#undef SFS_ID
+    statfs = 8, openat = 12, getattr = 24, setattr = 26, readdir = 40, fsync = 50, lock = 52,
+    mkdir = 72, renameat = 74, unlinkat = 76, version = 100, attach = 104, flush = 108,
+    walk = 110, read = 116, write = 118, clunk = 120, watch = 200, mounted = 202, match = 204
 };
 
+// Only non-static fields participate in aggregate initialization and PFR traversal.
 namespace msg {
-#define SFS_MESSAGE(name, id, first, last, writes, ...) \
-    struct name { \
-        static constexpr auto opcode = op::name; \
-        __VA_ARGS__ \
-        constexpr bool needs_write() const { return bool(writes); } \
-    };
-SSHO_SFS_SCHEMA(SFS_MESSAGE, SFS_MESSAGE)
-#undef SFS_MESSAGE
-
+struct version {
+    static constexpr auto opcode = op::version;
+    u32 revision, msize;
+    u8 features;
+};
+struct attach {
+    static constexpr auto opcode = op::attach;
+    fid root;
+    u8 writable;
+    str_view name;
+};
+struct flush {
+    static constexpr auto opcode = op::flush;
+    u32 oldtag;
+};
+struct walk {
+    static constexpr auto opcode = op::walk;
+    fid base, newfid;
+    str_view path;
+};
+struct openat {
+    static constexpr auto opcode = op::openat;
+    fid base, newfid;
+    u32 flags, mode;
+    str_view path;
+    fid release{};
+    constexpr bool needs_write() const { return flags & sfs::write; }
+};
+struct read {
+    static constexpr auto opcode = op::read;
+    fid handle;
+    u64 offset;
+    u32 length;
+};
+struct write {
+    static constexpr auto opcode = op::write;
+    static constexpr bool mutating = true;
+    fid handle;
+    u64 offset;
+    block data;
+};
+struct clunk {
+    static constexpr auto opcode = op::clunk;
+    fid handle;
+};
+struct statfs {
+    static constexpr auto opcode = op::statfs;
+    fid handle;
+};
+struct getattr {
+    static constexpr auto opcode = op::getattr;
+    fid base;
+    str_view path;
+    u8 mode{};
+};
+struct setattr {
+    static constexpr auto opcode = op::setattr;
+    static constexpr bool mutating = true;
+    fid base{};
+    str_view path{};
+    u32 options{}, flags{};
+    u64 size{};
+    u32 mode{}, atime{}, mtime{};
+};
+struct readdir {
+    static constexpr auto opcode = op::readdir;
+    fid base;
+    str_view path;
+};
+struct fsync {
+    static constexpr auto opcode = op::fsync;
+    static constexpr bool mutating = true;
+    fid handle;
+};
+struct lock {
+    static constexpr auto opcode = op::lock;
+    fid handle;
+    u8 type;
+    u64 start, length;
+};
+struct mkdir {
+    static constexpr auto opcode = op::mkdir;
+    static constexpr bool mutating = true;
+    fid base;
+    str_view path;
+    u32 mode{0700};
+};
+struct renameat {
+    static constexpr auto opcode = op::renameat;
+    static constexpr bool mutating = true;
+    fid source;
+    str_view from;
+    fid dest;
+    str_view to;
+    u8 replace;
+};
+struct unlinkat {
+    static constexpr auto opcode = op::unlinkat;
+    static constexpr bool mutating = true;
+    fid base;
+    str_view path;
+    u8 directory;
+};
+struct watch {
+    static constexpr auto opcode = op::watch;
+    fid base;
+    str_view path;
+};
+struct mounted {
+    static constexpr auto opcode = op::mounted;
+    str_view point;
+};
+struct match {
+    static constexpr auto opcode = op::match;
+    fid base;
+    str_view path, digest;
+};
 } // namespace msg
 
 constexpr bool accepts(op request, result reply) {
     if (reply == result::status) return request != op::version;
-    auto allowed = [reply](result a, result b) { return reply == a || reply == b; };
     switch (request) {
-#define SFS_ACCEPT(name, id, first, last, ...) \
-    case op::name: return allowed(result::first, result::last);
-    SSHO_SFS_SCHEMA(SFS_ACCEPT, SFS_ACCEPT)
-#undef SFS_ACCEPT
+    case op::version: return reply == result::negotiated;
+    case op::attach: return reply == result::attached;
+    case op::walk: return reply == result::walked;
+    case op::read: return reply == result::data;
+    case op::getattr: return reply == result::attrs || reply == result::name;
+    case op::openat:
+    case op::setattr:
+    case op::mkdir: return reply == result::attrs;
+    case op::readdir: return reply == result::chunk || reply == result::end;
+    case op::lock: return reply == result::locked;
+    case op::watch: return reply == result::subscribed;
+    case op::statfs:
+    case op::mounted:
+    case op::match: return reply == result::extended;
+    default: return false;
     }
-    return false;
 }
-
-template<class Service>
-constexpr void bind_methods(auto bind) {
-#define SFS_BIND(name, ...) bind.template operator()<msg::name, &Service::name>();
-#define SFS_SESSION(...)
-    SSHO_SFS_SCHEMA(SFS_BIND, SFS_SESSION)
-#undef SFS_SESSION
-#undef SFS_BIND
-}
-#undef SSHO_SFS_SCHEMA
 } // namespace ssho::sfs

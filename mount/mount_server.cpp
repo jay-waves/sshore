@@ -115,12 +115,13 @@ struct rpc_server {
         auto ec = e.code();
         return status(ec == std::errc::no_such_file_or_directory ? code::missing :
                       ec == std::errc::file_exists ? code::exists :
+                      ec == std::errc::is_a_directory ? code::is_directory :
                       ec == std::errc::permission_denied ? code::denied : code::failure);
     }
 
-    reply read_reply(open_file &file, msg::read request, str storage = {}) {
+    reply read_reply(open_file &file, msg::read request, u64 version, str storage = {}) {
         return respond([&] {
-            auto out = service.read(file, request, std::move(storage));
+            auto out = service.read(file, request, version, std::move(storage));
             if (snappy && out.type() == u8(sfs::result::data)) out.compress();
             return out;
         });
@@ -142,7 +143,7 @@ struct rpc_server {
         auto request = in.read<M>();
         if constexpr (std::same_as<M, msg::setattr>) validate(request);
         in.finish();
-        service.authorize(request);
+        if constexpr (requires { requires M::mutating; }) require(!service.tree.read_only, code::denied);
         if constexpr (std::same_as<M, msg::write>) unpack(request.data);
         using result = decltype((service.*F)(request));
         if constexpr (std::same_as<result, reply_stream>) {
@@ -157,14 +158,27 @@ struct rpc_server {
         }
     }
 
+    template<class R, class Arg>
+    static auto operand(R (sfs_session::*)(Arg)) -> std::remove_cvref_t<Arg>;
+
+    template<auto... Methods>
+    static consteval auto handlers() {
+        arr<reply (rpc_server::*)(input, reply_stream &), 256> table{};
+        auto bind = [&]<auto Method>() {
+            using M = decltype(operand(Method));
+            auto &slot = table[u8(M::opcode)];
+            if (slot) throw "duplicate shoreFS opcode";
+            slot = &rpc_server::invoke<M, Method>;
+        };
+        (bind.template operator()<Methods>(), ...);
+        return table;
+    }
+
     reply dispatch(sfs::op op, u32 id, input in, reply_stream &stream) {
-        static constexpr auto table = [] consteval {
-            arr<reply (rpc_server::*)(input, reply_stream &), 256> handlers{};
-            sfs::bind_methods<sfs_session>([&]<class M, auto F> {
-                handlers[u8(M::opcode)] = &rpc_server::invoke<M, F>;
-            });
-            return handlers;
-        }();
+        using S = sfs_session;
+        static constexpr auto table = handlers<
+            &S::walk, &S::write, &S::statfs, &S::getattr, &S::setattr,
+            &S::readdir, &S::fsync, &S::lock, &S::mkdir, &S::renameat, &S::unlinkat, &S::match>();
 
         if (op == sfs::op::watch) {
             require(bool(monitor), code::unsupported);
@@ -248,21 +262,23 @@ struct rpc_server {
     static constexpr usize slots = (2 << 20) / transfer_block;
     opt<capy::thread_pool> disk;
     capy::async_mutex bulk_writer;
-    vec<str> buffers;
+    // Only the executor changes the pinned fid. Reuse the buffer after the final write.
+    struct read_slot {
+        sfs::fid pinned{};
+        str buffer;
+    };
+    arr<read_slot, slots> reads{};
     usize active{};
     capy::async_event progress;
 
-    task<reply> disk_read(open_file &file, msg::read request, str storage) {
-        co_return read_reply(file, request, std::move(storage));
+    task<reply> disk_read(open_file &file, msg::read request, u64 version, str storage) {
+        co_return read_reply(file, request, version, std::move(storage));
     }
 
-    task<void> bulk(open_file &file, msg::read request, u32 id) {
-        str storage;
-        if (!buffers.empty()) {
-            storage = std::move(buffers.back());
-            buffers.pop_back();
-        }
-        auto out = co_await capy::run(disk->get_executor())(disk_read(file, request, std::move(storage)));
+    task<void> bulk(read_slot &slot, open_file &file, msg::read request, u32 id) {
+        // Stamp the grant on the session executor before a concurrent writer advances it.
+        auto work = disk_read(file, request, service.revision, std::move(slot.buffer));
+        auto out = co_await capy::run(disk->get_executor())(std::move(work));
         // At most one bulk writer can queue at the shared output. A lookup
         // or notification can then pass the rest of a completed read batch.
         auto [ec] = co_await bulk_writer.lock();
@@ -270,25 +286,29 @@ struct rpc_server {
         std::lock_guard lock(bulk_writer, std::adopt_lock);
         co_await link.write(out.frame(id));
         SSHO_PROBE(end, exporter, sfs::op::read, id, out.data.size());
-        if (out.type() == u8(sfs::result::data)) buffers.push_back(std::move(out.data));
+        if (out.type() == u8(sfs::result::data)) slot.buffer = std::move(out.data);
     }
 
     // A bulk completion frees one slot. Other tasks own the session lifetime.
-    void launch(task<void> work, bool is_bulk = false) {
-        if (is_bulk) ++active;
+    void launch(task<void> work, read_slot *slot = nullptr) {
+        if (slot) ++active;
         capy::run_async(link.context.get_executor(), stop.get_token(),
-            [this, is_bulk](std::exception_ptr error = {}) noexcept {
+            [this, slot](std::exception_ptr error = {}) noexcept {
                 if (error && !stop.stop_requested()) failure_reason = error;
-                if (!is_bulk || error) stop.request_stop();
-                if (is_bulk) {
+                if (!slot || error) stop.request_stop();
+                if (slot) {
+                    slot->pinned = 0;
                     --active;
                     progress.set();
                 }
             })(std::move(work));
     }
 
-    task<void> drain(usize limit = 0) {
+    task<void> drain(usize limit = 0, sfs::fid closing = 0) {
+        if (closing && service.tree.roots.contains(closing)) closing = 0;
         while (active > limit) {
+            if (closing && std::ranges::find(reads, closing, &read_slot::pinned) == reads.end())
+                break;
             progress.clear();
             auto [ec] = co_await progress.wait();
             if (ec) throw std::system_error(ec);
@@ -406,17 +426,24 @@ struct rpc_server {
                     if (request.length > 4096) {
                         if (active == slots) co_await drain(slots - 1);
                         if (!disk) disk.emplace(std::clamp<unsigned>(std::thread::hardware_concurrency(), 2, slots));
-                        launch(bulk(file, request, id), true);
+                        auto &slot = *std::ranges::find(reads, sfs::fid{}, &read_slot::pinned);
+                        slot.pinned = request.handle;
+                        launch(bulk(slot, file, request, id), &slot);
                         continue;
                     }
-                    result = read_reply(file, request);
+                    result = read_reply(file, request, service.revision);
+                } else if (code == sfs::op::clunk) {
+                    const auto close = in.decode<msg::clunk>();
+                    if (active) co_await drain(0, close.handle);
+                    result = respond([&] {
+                        service.fids.clunk(close.handle);
+                        return status();
+                    });
                 } else if (code == sfs::op::openat) {
                     auto request = in.decode<msg::openat>();
-                    if (active && (request.needs_write() || request.release)) co_await drain();
+                    if (active && request.release) co_await drain(0, request.release);
                     result = respond([&] { return service.openat(request); });
                 } else {
-                    if (active && code != sfs::op::getattr && code != sfs::op::walk)
-                        co_await drain();
                     result = respond([&] { return dispatch(code, id, in, stream); });
                 }
             } catch (failure e) {

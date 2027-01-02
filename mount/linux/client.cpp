@@ -41,17 +41,28 @@ static struct stat describe(const attrs &info) {
     return st;
 }
 
-static mount_client::file *handle(fuse_file_info *fi) {
-    return reinterpret_cast<mount_client::file *>(fi->fh);
+struct opened {
+    mount_client::file object;
+    directory_snapshot entries;
+};
+
+static opened &handle(fuse_file_info *fi) {
+    return *reinterpret_cast<opened *>(fi->fh);
+}
+
+static int release(fuse_file_info *fi) {
+    box<opened> file(&handle(fi));
+    fi->fh = 0;
+    return file->object.close();
 }
 
 static int set_attributes(const char *path, fuse_file_info *fi, attribute_update change) {
-    return fi && fi->fh ? handle(fi)->setattr(change) : remote().setattr(path, change);
+    return fi && fi->fh && handle(fi).object ? handle(fi).object.setattr(change) : remote().setattr(path, change);
 }
 
 static int open_file(const char *path, fuse_file_info *fi, int flags, mode_t mode) {
-    auto file = std::make_unique<mount_client::file>();
-    if (int rc = remote().open(path, *file, flags, mode & 0777))
+    auto file = std::make_unique<opened>();
+    if (int rc = remote().open(path, file->object, flags, mode & 0777))
         return rc;
     fi->fh = reinterpret_cast<uintptr_t>(file.release());
     return 0;
@@ -62,10 +73,10 @@ static void enable_writes(fuse_operations &ops) {
         return open_file(path, fi, fi->flags | O_CREAT | O_EXCL, mode);
     };
     ops.write = [](const char *, const char *data, size_t size, off_t offset, fuse_file_info *fi) {
-        return handle(fi)->write(offset, data, size);
+        return handle(fi).object.write(offset, data, size);
     };
     ops.fsync = [](const char *, int, fuse_file_info *fi) {
-        return handle(fi)->sync();
+        return handle(fi).object.sync();
     };
     ops.truncate = [](const char *path, off_t size, fuse_file_info *fi) {
         if (size < 0) return -EINVAL;
@@ -143,24 +154,25 @@ int serve_mount(mount_client &mount, mount_lifetime &lifetime) {
     };
     ops.getattr = [](const char *path, struct stat *st, fuse_file_info *fi) {
         attrs info{};
-        int rc = fi && fi->fh ? handle(fi)->stat(info) : remote().stat(path, info);
+        int rc = fi && fi->fh && handle(fi).object ? handle(fi).object.stat(info) : remote().stat(path, info);
         if (rc)
             return rc;
         *st = describe(info);
         return 0;
     };
     ops.opendir = [](const char *path, fuse_file_info *fi) {
-        auto items = remote().list(path);
-        if (!items)
-            return items.error();
-        fi->fh = reinterpret_cast<uintptr_t>(new directory_snapshot(std::move(*items)));
+        auto dir = std::make_unique<opened>();
+        auto items = remote().opendir(path, dir->object);
+        if (!items) return items.error();
+        dir->entries = std::move(*items);
+        fi->fh = reinterpret_cast<uintptr_t>(dir.release());
         return 0;
     };
     ops.readdir = [](const char *, void *buf, fuse_fill_dir_t fill, off_t offset,
                      fuse_file_info *fi, fuse_readdir_flags flags) {
         if (offset < 0)
             return -EINVAL;
-        const auto &items = **reinterpret_cast<const directory_snapshot *>(fi->fh);
+        const auto &items = *handle(fi).entries;
         const auto mode = flags & FUSE_READDIR_PLUS ? FUSE_FILL_DIR_PLUS : fuse_fill_dir_flags{};
         // Each cookie resumes at the next entry in this open directory's snapshot.
         for (size_t i = offset; i < items.size() + 2; ++i) {
@@ -176,20 +188,13 @@ int serve_mount(mount_client &mount, mount_lifetime &lifetime) {
         }
         return 0;
     };
-    ops.releasedir = [](const char *, fuse_file_info *fi) {
-        delete reinterpret_cast<directory_snapshot *>(fi->fh);
-        return 0;
-    };
+    ops.releasedir = ops.release = [](const char *, fuse_file_info *fi) { return release(fi); };
     ops.open = [](const char *path, fuse_file_info *fi) {
         int flags = fi->flags & (O_ACCMODE | O_TRUNC | O_APPEND);
         return open_file(path, fi, flags, 0);
     };
     ops.read = [](const char *, char *out, size_t size, off_t offset, fuse_file_info *fi) {
-        return handle(fi)->read(offset, out, size);
-    };
-    ops.release = [](const char *, fuse_file_info *fi) {
-        box<mount_client::file> file(handle(fi));
-        return file->close();
+        return handle(fi).object.read(offset, out, size);
     };
     char name[] = "ssho-mount", ro[] = "-oro";
     char rw[] = "-orw,attr_timeout=0,entry_timeout=0,negative_timeout=0";

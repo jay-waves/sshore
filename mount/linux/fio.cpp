@@ -71,7 +71,10 @@ path_handle path_handle::clone() const {
 }
 
 file reopen(const path_handle &node, access_mask mode) {
-    if (!S_ISREG(node.stat().mode)) throw std::system_error(errors::operation_not_supported);
+    auto type = node.stat().mode;
+    if (S_ISDIR(type) && (mode & access::data))
+        throw std::system_error(std::make_error_code(std::errc::is_a_directory));
+    if (!S_ISREG(type)) throw std::system_error(errors::operation_not_supported);
     int flags = mode & access::write ? (mode & access::read ? O_RDWR : O_WRONLY) : O_RDONLY;
     if (mode == access::resize) flags = O_RDWR;
     auto path = std::format("/proc/self/fd/{}", node.get());
@@ -182,6 +185,8 @@ owner open_child(const path_handle &root, const std::filesystem::path &name, acc
         struct statx st{};
         if (statx(fd, "", AT_EMPTY_PATH, STATX_TYPE, &st))
             throw std::system_error(errno, std::generic_category());
+        if (S_ISDIR(st.stx_mode))
+            throw std::system_error(std::make_error_code(std::errc::is_a_directory));
         if (!S_ISREG(st.stx_mode))
             throw std::system_error(errors::operation_not_supported);
     }

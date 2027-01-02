@@ -9,7 +9,8 @@ else()
 endif()
 
 add_library(ssho-mount-core STATIC
-    mount_client.cpp mount_loop.cpp ${mount_io}/mount_io.cpp snappy_frame.cpp)
+    mount_client.cpp mount_session.cpp mount_file.cpp mount_directory.cpp
+    mount_namespace.cpp mount_attributes.cpp mount_loop.cpp ${mount_io}/mount_io.cpp snappy_frame.cpp)
 target_include_directories(ssho-mount-core PUBLIC . PRIVATE ${mount_io})
 target_link_libraries(ssho-mount-core PUBLIC ssho-transport
     PRIVATE Boost::pfr unordered_dense::unordered_dense snappy crc32c)

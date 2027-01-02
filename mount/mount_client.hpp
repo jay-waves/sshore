@@ -9,11 +9,6 @@ namespace ssho {
 class ssh_channel_stream;
 class mount_loop;
 
-struct filesystem_space {
-    u64 f_bsize, f_frsize, f_blocks, f_bfree, f_bavail;
-    u64 f_files, f_ffree, f_favail, f_namemax;
-};
-
 class mount_client {
     struct state;
     box<state> impl;
@@ -78,6 +73,7 @@ public:
     int stat(str_view, attrs &);
     int readlink(const char *, char *, size_t);
     list_result list(const str &);
+    list_result opendir(const str &, file &);
     void start_prefetch();
     void stop_prefetch();
     u64 metadata_epoch();

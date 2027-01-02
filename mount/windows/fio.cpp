@@ -52,8 +52,11 @@ path_handle path_handle::clone() const {
 }
 
 file reopen(const path_handle &node, access_mask mode) {
-    if ((mode & access::data) && node.stat().id.type != 0)
-        throw std::system_error(errors::operation_not_supported);
+    if (mode & access::data) {
+        auto type = node.stat().id.type;
+        if (type == 0x80) throw std::system_error(std::make_error_code(std::errc::is_a_directory));
+        if (type) throw std::system_error(errors::operation_not_supported);
+    }
     DWORD rights = FILE_READ_ATTRIBUTES;
     if (mode & access::read) rights |= GENERIC_READ;
     if (mode & access::write) rights |= GENERIC_WRITE;
@@ -214,6 +217,9 @@ owner open_child(const path_handle &root, const std::filesystem::path &input, ac
     auto rc = NtCreateFile(&h, rights, &obj, &status, nullptr, attrs,
                            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
                            disposition, flags, nullptr, 0);
+    // RtlNtStatusToDosError collapses STATUS_FILE_IS_A_DIRECTORY into access denied.
+    if (rc == static_cast<NTSTATUS>(0xC00000BA))
+        throw std::system_error(std::make_error_code(std::errc::is_a_directory));
     if (rc < 0)
         throw std::system_error(RtlNtStatusToDosError(rc), std::system_category());
     return owner(h);
