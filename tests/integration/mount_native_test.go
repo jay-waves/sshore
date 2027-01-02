@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"syscall"
 	"testing"
@@ -22,6 +23,7 @@ import (
 
 	sshio "github.com/jay-waves/sshore/internal/ssh"
 	"github.com/jay-waves/sshore/internal/sys"
+	"github.com/jay-waves/sshore/tests/benchmarks/mountfs"
 
 	"golang.org/x/crypto/ssh"
 )
@@ -236,7 +238,7 @@ func TestNativeMountLeaseBreak(t *testing.T) {
 			}
 			return reply
 		}
-		offer := be.AppendUint32(nil, 6)
+		offer := be.AppendUint32(nil, 9)
 		offer = append(be.AppendUint32(offer, 1<<20), 4)
 		if reply := call(rpcVersion, offer); !bytes.Equal(reply, offer) {
 			t.Fatalf("version negotiation: %x", reply)
@@ -252,9 +254,11 @@ func TestNativeMountLeaseBreak(t *testing.T) {
 	open := func(flags uint32) []byte {
 		body := be.AppendUint64(be.AppendUint64(nil, 1), 2)
 		body = be.AppendUint32(body, flags)
-		return append(be.AppendUint32(be.AppendUint32(body, 0), 4), "file"...)
+		body = append(be.AppendUint32(be.AppendUint32(body, 0), 4), "file"...)
+		return be.AppendUint32(be.AppendUint64(body, 0), 0) // no inline read
 	}
-	if handle := reader(rpcOpenAt, open(3)); len(handle) != 41 {
+	const attrSize = 8 + 3*4 + 13 // size, mode, times, qid
+	if handle := reader(rpcOpenAt, open(3)); len(handle) != attrSize {
 		t.Fatalf("unexpected OPEN reply %x", handle)
 	}
 	read := be.AppendUint32(be.AppendUint64(be.AppendUint64(nil, 2), 0), 3)
@@ -267,7 +271,8 @@ func TestNativeMountLeaseBreak(t *testing.T) {
 	}
 	write := func(call func(byte, []byte) []byte, value string) {
 		body := be.AppendUint32(be.AppendUint64(be.AppendUint64(nil, 2), 0), 3)
-		if reply := call(rpcWrite, append(body, value...)); !bytes.Equal(reply, make([]byte, 4)) {
+		body = append(body, value...)
+		if reply := call(rpcWrite, append(body, 0)); !bytes.Equal(reply, make([]byte, 4)) {
 			t.Fatalf("WRITE failed: %x", reply)
 		}
 	}
@@ -277,7 +282,7 @@ func TestNativeMountLeaseBreak(t *testing.T) {
 		t.Fatal("single-client write did not advance the grant version")
 	}
 	other := writer(rpcOpenAt, open(2))
-	if len(other) != 41 {
+	if len(other) != attrSize {
 		t.Fatalf("unexpected second OPEN reply %x", other)
 	}
 	write(writer, "two")
@@ -560,6 +565,66 @@ func mountControlPipe(t *testing.T, cmd *exec.Cmd) *os.File {
 	return control
 }
 
+type mountedFixture struct {
+	destination string
+	handler     *nativeReadHandler
+	stop        func()
+}
+
+func startMountedFixture(t *testing.T, worker, source, remote string, readOnly bool) *mountedFixture {
+	t.Helper()
+	// Cleanup closes the owner pipe before cancelling the worker and export.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(t.Context()), 45*time.Second)
+	t.Cleanup(cancel)
+	handler := &nativeReadHandler{home: mountTestRemotePath(source)}
+	cmd, wait := nativeMountCommand(t, ctx, worker, remote, "", readOnly, handler)
+	cmd.Env = append(os.Environ(), "HOME="+t.TempDir())
+	cmd.Stderr = os.Stderr
+	control := mountControlPipe(t, cmd)
+	output, err := cmd.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	mount := &mountedFixture{handler: handler}
+	mount.stop = sync.OnceFunc(func() {
+		control.Close()
+		if err := cmd.Wait(); err != nil {
+			t.Errorf("mount worker: %v", err)
+		}
+		if err := wait(); err != nil {
+			t.Errorf("RPC peer: %v", err)
+		}
+	})
+	t.Cleanup(mount.stop)
+	if _, err := io.WriteString(control, "test\nmount\n"); err != nil {
+		t.Fatal(err)
+	}
+	mount.destination = readMountPoint(t, output)
+	return mount
+}
+
+func TestMountedWorkload(t *testing.T) {
+	worker := os.Getenv("SSHO_TEST_MOUNT")
+	if worker == "" {
+		t.Skip("set SSHO_TEST_MOUNT for real filesystem workloads")
+	}
+	for _, ro := range []bool{false, true} {
+		t.Run(fmt.Sprintf("readonly=%t", ro), func(t *testing.T) {
+			root := t.TempDir()
+			mountfs.Prepare(t, root)
+			m := startMountedFixture(t, worker, root, "~", ro)
+			mountfs.Exercise(t, m.destination, root, ro)
+			m.stop()
+			h := m.handler
+			t.Logf("GETATTR=%d WALK=%d OPENAT=%d READ=%d CLUNK=%d",
+				h.lookups.Load(), h.walks.Load(), h.opens.Load(), h.reads.Load(), h.closes.Load())
+		})
+	}
+}
+
 func TestMountWorkerShutdown(t *testing.T) {
 	for _, stop := range []string{"disconnect", "owner EOF", "SIGTERM"} {
 		if stop == "SIGTERM" && runtime.GOOS == "windows" {
@@ -693,8 +758,8 @@ func TestNativeMountOpenStat(t *testing.T) {
 	output, handler := runNativeProbe(t, root, "inline-probe", true)
 	t.Log(strings.TrimSpace(string(output)))
 	// One denied open, two warm-up opens and 1,000 measured opens.
-	if handler.opens.Load() != 1003 || handler.lookups.Load() != 1 ||
-		handler.reads.Load() != 0 || handler.closes.Load() != 0 {
+	if handler.opens.Load() != 1003 || handler.lookups.Load() != 0 ||
+		handler.reads.Load() != 0 || handler.closes.Load() != 1002 {
 		t.Fatalf("open=%d lookup=%d read=%d close=%d", handler.opens.Load(),
 			handler.lookups.Load(), handler.reads.Load(), handler.closes.Load())
 	}

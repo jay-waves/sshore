@@ -1,6 +1,7 @@
 #define FUSE_USE_VERSION 35
 #include <fuse3/fuse.h>
 #include "mount_client.hpp"
+#include "mount_protocol.hpp"
 #include "mount_point.hpp"
 #include <cerrno>
 #include <ctime>
@@ -122,8 +123,10 @@ int serve_mount(mount_client &mount, mount_lifetime &lifetime) {
     ops.init = [](fuse_conn_info *, fuse_config *config) -> void * {
         auto state = static_cast<fuse_mount_state *>(fuse_get_context()->private_data);
         config->use_ino = 1;
-        config->direct_io = state->lifetime.scopes || state->remote.read_write();
-        if (state->lifetime.scopes) config->attr_timeout = config->entry_timeout = 0;
+        // Only positive names survive a path walk. Attributes and data use the live session.
+        config->direct_io = 1;
+        config->attr_timeout = config->negative_timeout = 0;
+        config->entry_timeout = std::chrono::duration<double>(read_lease).count();
         state->lifetime.announce(state->remote);
         state->monitor = std::jthread([state](std::stop_token stop) {
             state->lifetime.wait(state->remote, stop);
@@ -197,7 +200,7 @@ int serve_mount(mount_client &mount, mount_lifetime &lifetime) {
         return handle(fi).object.read(offset, out, size);
     };
     char name[] = "ssho-mount", ro[] = "-oro";
-    char rw[] = "-orw,attr_timeout=0,entry_timeout=0,negative_timeout=0";
+    char rw[] = "-orw";
     if (mount.read_write())
         enable_writes(ops);
     char *args[] = {name, mount.read_write() ? rw : ro, nullptr};

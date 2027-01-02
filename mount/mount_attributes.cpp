@@ -8,39 +8,33 @@ int mount_client::stat(str_view path, attrs &info) {
     if (!impl->apply_changes()) return -EIO;
     auto subscription = impl->watches.prepare(mount_parent(path));
     const auto epoch = impl->cache.generation;
-    const opt<u64> writable_epoch = impl->mounts.writable ? opt<u64>{epoch} : std::nullopt;
-    if (!subscription) {
-        if (auto hit = impl->cache.metadata.find(path, steady_clock::now(), writable_epoch)) {
-            if (!*hit) return -ENOENT;
-            info = **hit;
-            return 0;
-        }
-    }
     auto [base, name] = impl->mounts.locate(path);
+    const auto ref = impl->mounts.reference({base, name});
+    if (!subscription)
+        if (auto hit = impl->cache.stat(ref, info)) return *hit;
     opt<attrs> value;
     int rc = impl->call(std::move(subscription), msg::getattr{base, name, u8(sfs::view::link)},
                         [&](u32, response &r) { value = describe(r); }, &guard);
-    if (epoch == impl->cache.generation && ((!rc && value) || (!writable_epoch && rc == -ENOENT)))
-        impl->cache.metadata.remember(path, value, steady_clock::now(), writable_epoch);
+    if (epoch == impl->cache.generation) {
+        if (!rc && value) impl->cache.publish(ref, *value);
+        if (rc == -ENOENT)
+            if (auto edge = impl->cache.parent(ref)) impl->cache.bind(*edge, {});
+    }
     if (rc) return rc;
     if (!value) return -EOPNOTSUPP;
     info = *value;
     return 0;
 }
 
-void mount_client::file::remember(const attrs &info, u64 epoch) {
-    snapshot = info;
-    snapshot_epoch = epoch;
-    expires = steady_clock::now() + (impl->mounts.writable ? read_lease : std::chrono::seconds(1));
-}
-
 int mount_client::file::stat(attrs &info, bool fresh) {
     if (!handle) return -EBADF;
     auto guard = impl->queue.acquire();
     if (!impl->apply_changes()) return -EIO;
-    if (!fresh && snapshot_epoch == impl->cache.generation && steady_clock::now() < expires) {
-        info = snapshot;
-        return 0;
+    if (!fresh) {
+        if (auto hit = impl->cache.attributes(key(), steady_clock::now(), true)) {
+            info = *hit;
+            return 0;
+        }
     }
     auto subscription = impl->watches.prepare(watch_path);
     const auto epoch = impl->cache.generation;
@@ -49,7 +43,7 @@ int mount_client::file::stat(attrs &info, bool fresh) {
                         [&](u32, response &r) { value = describe(r); }, &guard);
     if (rc) return rc;
     if (!value || value->id.path != identity.path) return -EIO;
-    if (epoch == impl->cache.generation) remember(*value, epoch);
+    if (epoch == impl->cache.generation) impl->cache.remember(key(), *value);
     info = *value;
     return 0;
 }
@@ -75,7 +69,7 @@ int mount_client::space(filesystem_space &out) {
     if (!impl->apply_changes())
         return -EIO;
     const auto epoch = impl->cache.generation;
-    if (!impl->mounts.writable && steady_clock::now() < impl->cache.volume_expires) {
+    if (steady_clock::now() < impl->cache.volume_expires) {
         out = impl->cache.volume;
         return 0;
     }
@@ -85,9 +79,9 @@ int mount_client::space(filesystem_space &out) {
         out = {v[0], v[1], v[2], v[3], v[4], v[5], v[6], v[7], v[10]};
     }, &guard);
     if (rc) return rc;
-    if (!impl->mounts.writable && epoch == impl->cache.generation) {
+    if (epoch == impl->cache.generation) {
         impl->cache.volume = out;
-        impl->cache.volume_expires = steady_clock::now() + 2s;
+        impl->cache.volume_expires = steady_clock::now() + read_lease;
     }
     return 0;
 }
@@ -124,6 +118,8 @@ int mount_client::state::update_attributes(address object, attribute_update chan
 
     auto guard = queue.acquire();
     auto target = route(object);
+    const auto ref = owner ? named_object{owner->key(), {}} : mounts.reference(target);
+    const auto prior = cache.resolve(ref);
     u32 fields = (change.size ? sfs::attr_size : 0) | (change.mode ? sfs::attr_mode : 0) |
                  (change.atime || change.mtime ? sfs::attr_times : 0);
     msg::setattr req{
@@ -135,11 +131,13 @@ int mount_client::state::update_attributes(address object, attribute_update chan
     const auto epoch = cache.generation;
     int rc = call(req, [&](u32, response &r) { value = describe(r); }, &guard);
     const bool current = epoch == cache.generation;
-    if (change.size) cache.invalidate_reads();
-    else ++cache.generation;
-    if (rc) return rc;
-    if (!value) return -EIO;
-    if (owner && current) owner->remember(*value, cache.generation);
+    if (rc || !value || (owner && owner->identity.path != value->id.path)) {
+        if (prior) cache.modified(*prior);
+        else cache.invalidate();
+        return rc ? rc : -EIO;
+    }
+    cache.modified({ref.base.first, value->id.path});
+    if (current) cache.publish(ref, *value);
     if (updated) *updated = *value;
     return 0;
 }

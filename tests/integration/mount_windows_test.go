@@ -4,9 +4,7 @@ package tests_test
 
 import (
 	"bytes"
-	"context"
 	"fmt"
-	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -215,9 +213,20 @@ func TestWindowsMount(t *testing.T) {
 		if err := os.WriteFile(after, []byte("updated"), 0600); err != nil {
 			t.Fatal(err)
 		}
-		var info windows.ByHandleFileInformation
-		if err := windows.GetFileInformationByHandle(h, &info); err != nil || info.FileSizeLow != 7 {
-			t.Fatalf("original file size after rename: %d, %v", info.FileSizeLow, err)
+		// External writes can race WATCH delivery and the current fid snapshot.
+		until := time.Now().Add(time.Second)
+		for {
+			var info windows.ByHandleFileInformation
+			if err := windows.GetFileInformationByHandle(h, &info); err != nil {
+				t.Fatal(err)
+			}
+			if info.FileSizeLow == 7 {
+				break
+			}
+			if info.FileSizeLow != 3 || time.Now().After(until) {
+				t.Fatalf("original file size after rename: %d", info.FileSizeLow)
+			}
+			time.Sleep(time.Millisecond)
 		}
 		if err := file.Close(); err != nil {
 			t.Fatal(err)
@@ -335,45 +344,10 @@ func TestWindowsMount(t *testing.T) {
 	})
 }
 
-type windowsMountFixture struct {
-	destination string
-	handler     *nativeReadHandler
-	stop        func()
-}
-
-func startWindowsMount(t *testing.T, source, remote string, readOnly bool) *windowsMountFixture {
+func startWindowsMount(t *testing.T, source, remote string, readOnly bool) *mountedFixture {
 	t.Helper()
 	worker := filepath.Join(filepath.Dir(os.Getenv("SSHO_TEST_WINDOWS_CLIENT")), "ssho-mount.exe")
-	// Cleanup closes the owner pipe before cancelling the worker and export.
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(t.Context()), 45*time.Second)
-	t.Cleanup(cancel)
-	handler := &nativeReadHandler{home: mountTestRemotePath(source)}
-	cmd, wait := nativeMountCommand(t, ctx, worker, remote, "", readOnly, handler)
-	cmd.Stderr = os.Stderr
-	control := mountControlPipe(t, cmd)
-	output, err := cmd.StdoutPipe()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := cmd.Start(); err != nil {
-		t.Fatal(err)
-	}
-	mount := &windowsMountFixture{handler: handler}
-	mount.stop = sync.OnceFunc(func() {
-		control.Close()
-		if err := cmd.Wait(); err != nil {
-			t.Errorf("mount worker: %v", err)
-		}
-		if err := wait(); err != nil {
-			t.Errorf("RPC peer: %v", err)
-		}
-	})
-	t.Cleanup(mount.stop)
-	if _, err := io.WriteString(control, "test\nmount\n"); err != nil {
-		t.Fatal(err)
-	}
-	mount.destination = readMountPoint(t, output)
-	return mount
+	return startMountedFixture(t, worker, source, remote, readOnly)
 }
 
 func TestWindowsMountAttributesAndAllocation(t *testing.T) {

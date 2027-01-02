@@ -32,7 +32,6 @@ void mount_client::state::background_work::run(std::stop_token stop) {
     }
 }
 void mount_client::start_prefetch() {
-    if (impl->mounts.writable) return;
     impl->background = std::make_unique<state::background_work>(*impl);
 }
 
@@ -67,22 +66,26 @@ mount_client::list_result mount_client::state::load_list(name entry, std::stop_t
 
     const address target{entry.dir ? entry.dir->handle : 0, entry.path};
     const str_view hint = entry.dir ? str_view(entry.dir->watch_path) : entry.path;
-    const auto key = entry.dir ? entry.dir->key() : inode_key{};
+    const auto ref = reference(entry, route(target));
+    const auto key = cache.resolve(ref);
     auto subscription = watches.prepare(hint);
     const auto epoch = cache.generation;
-    const bool cacheable = !mounts.writable && !hint.empty();
     directory_snapshot items;
-    if (cacheable && !subscription)
-        items = cache.metadata.list(hint, steady_clock::now(), !speculative, key);
+    if (key && !subscription) items = cache.list(*key, steady_clock::now(), !speculative);
     if (!items) {
         auto listing_data = std::make_shared<listing>();
         if (int rc = read_directory(guard, target, listing_data.get(), stop, std::move(subscription)))
             return std::unexpected(rc);
         items = std::move(listing_data);
-        if (cacheable && epoch == cache.generation && !stop.stop_requested())
-            cache.metadata.remember_list(hint, items, steady_clock::now(), speculative, key);
+        if (epoch != cache.generation || !key) return items;
+        const auto now = steady_clock::now();
+        guard.unlock();
+        auto index = std::make_unique<mount_cache::directory_index>(items, now, epoch);
+        guard.lock();
+        if (epoch != cache.generation || stop.stop_requested()) return items;
+        cache.remember_list(*key, std::move(index), speculative);
     }
-    if (cacheable && !speculative && background) {
+    if (!speculative && !hint.empty() && background) {
         str path(hint);
         guard.unlock();
         std::lock_guard lock(background->mutex);
@@ -119,19 +122,11 @@ bool mount_client::state::read_entries(response &r, listing *items, std::stop_to
 
 int mount_client::state::read_directory(session_queue::lease &guard, address target, listing *items, std::stop_token stop,
                                  opt<request> subscription) {
-    const auto epoch = cache.generation;
-    str prefix;
-    if (!target.base && !mounts.writable && !stop.stop_possible()) {
-        prefix = target.path;
-        if (!prefix.ends_with('/')) prefix += '/';
-    }
     bool found{};
     auto [base, name] = route(target);
     int rc = call(std::move(subscription), msg::readdir{base, name}, [&](u32, response &r) {
         found |= read_entries(r, items, stop);
     }, &guard);
-    if (!rc && items && !prefix.empty() && epoch == cache.generation)
-        for (const auto &item : *items) cache.metadata.remember(prefix + item.name, item.info);
     if (rc) return rc;
     if (stop.stop_requested()) return -ECANCELED;
     return !items && found ? -ENOTEMPTY : 0;
@@ -143,6 +138,7 @@ int mount_client::walk(name entry, file &out, attrs *walked) {
     auto resolved = impl->resolve_name(entry);
     if (!resolved) return resolved.error();
     auto [base, path] = *resolved;
+    const auto ref = impl->reference(entry, *resolved);
     if (!base || (!entry.dir && impl->mounts.windows_paths && path.empty() && entry.path == "/"))
         return -EOPNOTSUPP;
     if (!entry.dir && path.starts_with('/')) path.remove_prefix(1);
@@ -152,23 +148,28 @@ int mount_client::walk(name entry, file &out, attrs *walked) {
     const auto epoch = impl->cache.generation;
     opt<attrs> info;
     bool partial{};
+    vec<qid> steps;
     auto decode = [&](u32, response &r) {
         const auto count = r.number();
         if (count > 256) throw std::runtime_error("invalid walk length");
-        for (u32 i = 0; i < count; ++i) r.read<qid>();
+        steps.reserve(count);
+        for (u32 i = 0; i < count; ++i) steps.push_back(r.read<qid>());
         partial = r.body.empty();
         if (!partial) info = describe(r);
+        if (count && info && steps.back() != info->id) throw std::runtime_error("inconsistent walk identity");
     };
     int rc = impl->call(std::move(subscription), msg::walk{base, id, path}, decode, &guard);
-    if (rc || partial) return rc ? rc : -ENOENT;
+    if (rc) return rc;
+    if (epoch == impl->cache.generation) impl->cache.walk(ref, steps);
+    if (partial) return -ENOENT;
     if (!info) {
         impl->call(msg::clunk{id}, {}, &guard);
         return -EOPNOTSUPP;
     }
     const auto scope = entry.dir ? entry.dir->scope : base;
     if (epoch != impl->cache.generation && !impl->mounts.has_scope(scope)) return -ENOENT;
-    const auto hint = info->directory && !entry.dir ? entry.path : parent;
-    impl->bind_file(out, id, scope, hint, *info, epoch);
+    impl->bind_file(out, id, scope, entry, *info);
+    if (epoch == impl->cache.generation) impl->cache.remember(out.key(), *info);
     if (walked) *walked = *info;
     return 0;
 }

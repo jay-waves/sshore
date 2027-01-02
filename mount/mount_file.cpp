@@ -39,7 +39,8 @@ int mount_client::open(name entry, file &out, int flags, unsigned mode, attrs *o
     auto resolved = impl->resolve_name(entry);
     if (!resolved) return resolved.error();
     auto target = *resolved;
-    const auto scope = entry.dir ? entry.dir->scope : target.base;
+    const auto ref = impl->reference(entry, target);
+    const auto scope = ref.base.first;
     const auto parent = entry.dir ? str_view{} : mount_parent(entry.path);
     auto subscription = impl->watches.prepare(parent);
     const auto epoch = impl->cache.generation;
@@ -49,25 +50,28 @@ int mount_client::open(name entry, file &out, int flags, unsigned mode, attrs *o
     if (flags & O_TRUNC) access |= sfs::truncate;
     if (flags & O_APPEND) access |= sfs::append;
     opt<attrs> info;
-    if (access != sfs::read || (impl->mounts.writable && !impl->mounts.leases)) first = {};
+    if (access != sfs::read || !impl->mounts.leases) first = {};
     first.count = std::min(first.count, transfer_block);
     const auto expiry = steady_clock::now() + read_lease;
     msg::openat req{target.base, id, access, mode, target.path, first};
     // The reader runs without the session lease. Only touch request-local data.
     vec<char> bytes;
-    u64 version{};
+    read_result block{};
     int rc = impl->call(std::move(subscription), std::move(req), [&](u32, response &r) {
         info = describe(r);
         if (!r.body.empty()) {
             if (!first.count) throw std::runtime_error("unexpected OPENAT data");
             bytes.resize(first.count);
-            auto block = decode_read(r, bytes, impl->mounts.leases);
+            block = decode_read(r, bytes, impl->mounts.leases);
             bytes.resize(block.count);
-            version = block.version;
         }
     }, &guard);
-    if (flags & O_TRUNC) impl->cache.invalidate_reads();
-    else if (flags & O_CREAT) ++impl->cache.generation;
+    const bool current = epoch == impl->cache.generation;
+    if (flags & (O_CREAT | O_TRUNC)) {
+        if (auto edge = impl->cache.parent(ref)) impl->cache.forget(*edge);
+        if (info) impl->cache.modified({scope, info->id.path});
+        else impl->cache.invalidate();
+    }
     if (rc) return rc;
     // Detach can revoke the attachment while OPENAT is in flight.
     if (epoch != impl->cache.generation && scope && !impl->mounts.has_scope(scope))
@@ -76,10 +80,10 @@ int mount_client::open(name entry, file &out, int flags, unsigned mode, attrs *o
         impl->call(msg::clunk{id}, {}, &guard);
         return info ? -EISDIR : -EOPNOTSUPP;
     }
-    impl->bind_file(out, id, scope, parent, *info, epoch);
-    if (!bytes.empty() && impl->cache.can_publish(epoch, impl->mounts.writable, version, expiry))
-        impl->cache.reads.publish(id, first.offset, std::move(bytes),
-            impl->mounts.writable ? opt<size_t>(0) : std::nullopt, expiry, out.watch_path);
+    if (current) impl->cache.publish(ref, *info);
+    impl->bind_file(out, id, scope, entry, *info);
+    if (impl->cache.can_publish(epoch, block.version, expiry))
+        impl->cache.reads.publish(id, first.offset, std::move(bytes), 0, expiry, out.key(), block.eof);
     if (opened) *opened = *info;
     return 0;
 }
@@ -92,8 +96,7 @@ int mount_client::file::sync() {
 
 mount_client::file::file(file &&other) noexcept
     : impl(other.impl), handle(std::exchange(other.handle, 0)), scope(other.scope),
-      identity(other.identity), snapshot(other.snapshot), snapshot_epoch(other.snapshot_epoch),
-      expires(other.expires), watch_path(std::move(other.watch_path)) {}
+      identity(other.identity), watch_path(std::move(other.watch_path)) {}
 
 bool mount_client::file::same_object(const file &other) const {
     return handle && other.handle && impl == other.impl && key() == other.key();
@@ -112,14 +115,14 @@ int mount_client::file::close() {
     return impl->call(msg::clunk{id}, {}, &guard);
 }
 
-void mount_client::state::bind_file(file &out, file_id id, file_id scope, str_view parent,
-                                    const attrs &info, u64 epoch) {
+void mount_client::state::bind_file(file &out, file_id id, file_id scope, name entry,
+                                    const attrs &info) {
     out.impl = this;
     out.handle = id;
     out.scope = scope;
     out.identity = info.id;
-    out.watch_path = mounts.writable ? str_view{} : parent;
-    out.remember(info, epoch);
+    // Relative operations follow a fid, which may outlive its original name.
+    out.watch_path = entry.dir ? str_view{} : info.directory ? entry.path : mount_parent(entry.path);
 }
 
 // Retain only the large compression scratch across windows.
@@ -219,8 +222,8 @@ int mount_client::file::write(u64 offset, const char *data, size_t size, attrs *
         auto batch = io.window(offset + done, span(data + done, size - done), guard);
         if (batch.count < 0 || done + batch.count == size) {
             const bool current = epoch == impl->cache.generation;
-            impl->cache.invalidate_reads();
-            if (current && updated && batch.count >= 0) remember(*updated, impl->cache.generation);
+            impl->cache.modified(key());
+            if (current && updated && batch.count >= 0) impl->cache.remember(key(), *updated);
         }
         if (batch.count < 0)
             return batch.count;
@@ -238,18 +241,20 @@ int mount_client::file::read(u64 offset, char *out, size_t size) {
     const auto epoch = impl->cache.generation;
     vec<char> ahead;
     const auto requested = size;
-    if (impl->cache.reads.copy(handle, offset, {out, size}))
-        return static_cast<int>(size);
+    if (auto hit = impl->cache.reads.copy(handle, offset, {out, size}))
+        return static_cast<int>(*hit);
     size = impl->cache.reads.read_size(handle, offset, requested);
-    if (impl->mounts.writable) impl->cache.reads.forget(handle);
+    impl->cache.reads.forget(handle);
     if (size > requested) ahead = impl->cache.reads.take_buffer(size);
     auto *dst = ahead.empty() ? out : ahead.data();
     state::transfer io{*this};
     size_t done = 0;
     const auto expiry = steady_clock::now() + read_lease;
     u64 grant{};
+    bool at_end{};
     while (size) {
         const auto [n, eof, version] = io.window(offset + done, span(dst + done, size), guard);
+        at_end = eof;
         if (n <= 0) {
             if (!done) return n;
             break;
@@ -267,20 +272,17 @@ int mount_client::file::read(u64 offset, char *out, size_t size) {
         guard = impl->queue.acquire(size > 4096);
     }
     const bool publish = requested <= transfer_block &&
-        impl->cache.can_publish(epoch, impl->mounts.writable, grant, expiry) && done >= 4096;
+        impl->cache.can_publish(epoch, grant, expiry) && done >= 4096;
     if (!ahead.empty()) {
         const auto delivered = std::min(done, requested);
         std::copy_n(dst, delivered, out);
         if (publish) {
             ahead.resize(done);
-            impl->cache.reads.publish(handle, offset, std::move(ahead), impl->mounts.writable ? opt<size_t>(delivered) : std::nullopt, expiry, watch_path);
+            impl->cache.reads.publish(handle, offset, std::move(ahead), delivered, expiry, key(), at_end);
         }
         return static_cast<int>(delivered);
     }
-    if (publish) {
-        if (impl->mounts.writable) impl->cache.reads.observe(handle, offset, done);
-        else impl->cache.reads.remember(handle, offset, {out, done}, watch_path);
-    }
+    if (publish) impl->cache.reads.observe(handle, offset, done);
     return static_cast<int>(done);
 }
 } // namespace ssho

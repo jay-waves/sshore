@@ -3,7 +3,7 @@
 
 using namespace ssho;
 
-TEST_CASE("mount-cache: writable streams never replay delivered data") {
+TEST_CASE("mount-cache: streams never replay delivered data") {
     read_cache<int> cache;
     cache.observe(1, 0, 4096);
     char out[2]{};
@@ -21,7 +21,24 @@ TEST_CASE("mount-cache: writable streams never replay delivered data") {
     CHECK(cache.read_size(1, 4096, 4096) == 4096);
 }
 
-TEST_CASE("mount-cache: accelerate only fully consumed writable prefetches") {
+TEST_CASE("mount-cache: only a confirmed EOF permits a short cached read") {
+    mount_cache cache;
+    const auto expiry = steady_clock::now() + std::chrono::seconds(1);
+    char out[64]{};
+    cache.reads.publish(1, 0, {'a', 'b'}, 0, expiry);
+    CHECK_FALSE(cache.reads.copy(1, 0, out));
+    cache.reads.publish(1, 0, {'a', 'b'}, 0, expiry, {}, true);
+    CHECK(cache.reads.copy(1, 0, out) == 2);
+    CHECK(str_view(out, 2) == "ab");
+    CHECK(cache.reads.copy(1, 2, out) == 0);
+    CHECK_FALSE(cache.reads.copy(1, 0, out));
+    cache.invalidate_reads();
+    CHECK_FALSE(cache.reads.copy(1, 2, out));
+    cache.reads.publish(2, 0, {}, 0, expiry, {}, true);
+    CHECK(cache.reads.copy(2, 0, out) == 0);
+}
+
+TEST_CASE("mount-cache: accelerate only fully consumed prefetches") {
     read_cache<int> cache;
     cache.observe(1, 0, 4096);
     CHECK(cache.read_size(1, 4096, 4096) == 8192);
@@ -37,7 +54,7 @@ TEST_CASE("mount-cache: grow only adjacent reads on a live handle") {
     read_cache<int> cache;
     std::string data(128 * 1024, 'a');
     CHECK(cache.read_size(1, 0, 4096) == 4096);
-    cache.remember(1, 0, {data.data(), 4096});
+    cache.observe(1, 0, 4096);
     CHECK(cache.read_size(1, 4096, 4096) == 8192);
     CHECK(cache.read_size(2, 4096, 4096) == 4096);
     CHECK(cache.read_size(1, 8192, 4096) == 4096);
@@ -59,7 +76,7 @@ TEST_CASE("mount-cache: reads must fit a live window on the same handle") {
     std::string block(4096, 'a');
     block.back() = 'z';
     char out[2]{};
-    cache.remember(&block, 10, block);
+    cache.publish(&block, 10, vec<char>(block.begin(), block.end()));
     REQUIRE(cache.copy(&block, 10 + block.size() - 2, out));
     CHECK(std::string_view(out, 2) == "az");
     CHECK_FALSE(cache.copy(&block, 9, out));
@@ -69,100 +86,117 @@ TEST_CASE("mount-cache: reads must fit a live window on the same handle") {
     CHECK_FALSE(cache.copy(&block, 10, out));
 }
 
-TEST_CASE("mount-cache: writable path hits require the same generation and an unexpired lease") {
-    metadata_cache cache;
-    const auto now = std::chrono::steady_clock::now();
-    cache.remember("/parent", attrs{}, now, 0);
-    CHECK(cache.find("/parent", now, 0));
-    CHECK_FALSE(cache.find("/parent", now, 1));
-    CHECK_FALSE(cache.find("/parent", now + read_lease, 0));
+namespace {
+constexpr inode_key root{1, 1};
+attrs object_info(u64 id, u64 size = 0) {
+    return attrs{.filesize = size, .id = {.path = id}};
+}
+auto indexed(directory_snapshot items, u64 epoch = 0, steady_clock::time_point now = steady_clock::now()) {
+    return std::make_unique<mount_cache::directory_index>(std::move(items), now, epoch);
+}
+} // namespace
+
+TEST_CASE("mount-cache: WALK binds components without inventing attributes") {
+    mount_cache cache;
+    arr steps{qid{.path = 2}, qid{.path = 3}, qid{.path = 4}};
+    cache.walk({root, "a/b/file"}, steps);
+    CHECK(cache.resolve({root, "a/b"}) == inode_key{1, 3});
+    attrs info{};
+    CHECK_FALSE(cache.stat({root, "a/b"}, info));
+    cache.remember({1, 4}, object_info(4, 7));
+    REQUIRE(cache.stat({root, "a/b/file"}, info) == 0);
+    CHECK(info.filesize == 7);
+    CHECK_FALSE(cache.resolve({{2, 1}, "a/b/file"}));
+    cache.bind({root, "missing"}, {});
+    CHECK(cache.stat({root, "missing"}, info) == -ENOENT);
 }
 
-TEST_CASE("mount-cache: invalidation respects subtree boundaries") {
-    metadata_cache cache;
-    auto snapshot = std::make_shared<listing>();
-    cache.remember_list("/", snapshot);
-    cache.remember("/src2/file", attrs{});
-    cache.remember_list("/src2", snapshot);
-    cache.remember("/src/tree/deep/file", attrs{});
-    cache.remember("/dst/tree/deep/file", std::nullopt);
-    cache.remember_list("/src/tree/deep", snapshot);
-    cache.remember_list("/dst/tree", snapshot);
-
-    // Moving tree between parents produces two directory notifications.
-    cache.invalidate("/src");
-    REQUIRE_FALSE(cache.find("/src/tree/deep/file"));
-    REQUIRE_FALSE(cache.list("/src/tree/deep"));
-    REQUIRE_FALSE(cache.list("/"));
-    REQUIRE(cache.find("/dst/tree/deep/file"));
-    cache.invalidate("/dst");
-    REQUIRE_FALSE(cache.find("/dst/tree/deep/file"));
-    REQUIRE_FALSE(cache.list("/dst/tree"));
-    REQUIRE(cache.find("/src2/file"));
-    REQUIRE(cache.list("/src2"));
-    cache.invalidate("/");
-    REQUIRE_FALSE(cache.find("/src2/file"));
-    REQUIRE_FALSE(cache.list("/src2"));
-    cache.remember("/root", attrs{});
-    cache.invalidate({});
-    CHECK_FALSE(cache.find("/root"));
-}
-
-TEST_CASE("mount-cache: LRU eviction and metadata expiry") {
-    using namespace std::chrono_literals;
-    metadata_cache cache;
-    const auto now = std::chrono::steady_clock::now();
-    for (size_t i = 0; i < metadata_cache::capacity; ++i)
-        cache.remember(std::to_string(i), attrs{i, 0, false}, now);
-    REQUIRE(cache.find("0", now));
-    cache.remember("missing", {}, now);
-    REQUIRE_FALSE(cache.find("1", now));
-    REQUIRE(cache.find("0", now));
-    REQUIRE(cache.find("2", now));
-    cache.remember("missing", attrs{7, 0, false}, now + 500ms);
-    const auto *updated = cache.find("missing", now + 1s);
-    REQUIRE(updated);
-    REQUIRE(*updated);
-    REQUIRE((**updated).filesize == 7);
-    REQUIRE_FALSE(cache.find("0", now + 1s));
-}
-
-TEST_CASE("mount-cache: directory budget and expiry") {
-    using namespace std::chrono_literals;
-    const auto now = std::chrono::steady_clock::now();
-    metadata_cache directories;
-    auto large = std::make_shared<listing>(metadata_cache::entry_limit);
-    directories.remember_list("/", large, now);
-    REQUIRE(directories.list("/", now + 4s) == large);
-    directories.remember_list("/next", std::make_shared<listing>(1), now + 4s);
-    REQUIRE_FALSE(directories.list("/", now + 4s));
-    REQUIRE(directories.list("/next", now + 4s));
-    REQUIRE_FALSE(directories.list("/next", now + 9s));
-    directories.remember_list("/", std::make_shared<listing>(metadata_cache::entry_limit + 1), now);
-    REQUIRE_FALSE(directories.list("/", now));
-}
-
-TEST_CASE("mount-cache: speculative listings yield to foreground listings") {
-    metadata_cache cache;
-    auto now = std::chrono::steady_clock::now();
-    auto listing1 = std::make_shared<listing>(1);
-    cache.remember_list("/", listing1, now);
-    cache.remember_list("/child", listing1, now, true);
-    cache.invalidate("/child", false);
-    REQUIRE(cache.list("/", now));
-    REQUIRE_FALSE(cache.list("/child", now));
-    cache.remember_list("/child", listing1, now, true);
-    cache.remember_list("/other", std::make_shared<listing>(metadata_cache::entry_limit - 1), now);
-    CHECK_FALSE(cache.list("/child", now));
-    CHECK(cache.list("/", now));
-    CHECK(cache.list("/other", now));
-}
-
-TEST_CASE("mount-cache: qid paths are scoped to an attachment") {
-    metadata_cache cache;
-    const auto now = steady_clock::now();
+TEST_CASE("mount-cache: moving a directory preserves descendants and isolates the reused name") {
+    mount_cache cache;
+    cache.bind({root, "dir"}, 41);
     auto entries = std::make_shared<listing>();
-    cache.remember_list("/dir", entries, now, false, {1, 0});
-    REQUIRE(cache.list("/dir", now, true, {1, 0}) == entries);
-    REQUIRE_FALSE(cache.list("/dir", now, true, {2, 0}));
+    entries->push_back({"child", object_info(43, 7)});
+    cache.remember_list({1, 41}, indexed(entries));
+    attrs info{};
+    REQUIRE(cache.stat({root, "dir/child"}, info) == 0);
+    cache.changed();
+    cache.forget({root, "dir"});
+    cache.bind({root, "moved"}, 41);
+    cache.bind({root, "dir"}, 42);
+    cache.remember_list({1, 41}, indexed(entries, cache.generation));
+    CHECK(cache.stat({root, "moved/child"}, info) == 0);
+    CHECK_FALSE(cache.stat({root, "dir/child"}, info));
+    CHECK(cache.list({1, 41}, steady_clock::now()) == entries);
+    CHECK_FALSE(cache.list({2, 41}, steady_clock::now()));
+}
+
+TEST_CASE("mount-cache: hard links share attributes and writes retire only matching read windows") {
+    mount_cache cache;
+    const inode_key file{1, 0};
+    cache.publish({root, "one"}, object_info(0, 7));
+    cache.publish({root, "two"}, object_info(0, 9));
+    cache.publish({root, "other"}, object_info(8, 5));
+    attrs info{};
+    REQUIRE(cache.stat({root, "one"}, info) == 0);
+    CHECK(info.filesize == 9);
+    const auto expiry = steady_clock::now() + std::chrono::seconds(1);
+    cache.reads.publish(10, 0, {'a'}, 0, expiry, file);
+    cache.reads.publish(11, 0, {'b'}, 0, expiry, file);
+    cache.reads.publish(12, 0, {'c'}, 0, expiry, {2, 0});
+    cache.modified(file);
+    char out[1]{};
+    CHECK_FALSE(cache.reads.copy(10, 0, out));
+    CHECK_FALSE(cache.reads.copy(11, 0, out));
+    CHECK(cache.reads.copy(12, 0, out) == 1);
+    CHECK_FALSE(cache.stat({root, "two"}, info));
+    CHECK(cache.stat({root, "other"}, info) == 0);
+    cache.remember(file, object_info(0, 11));
+    cache.forget({root, "two"});
+    REQUIRE(cache.stat({root, "one"}, info) == 0);
+    CHECK(info.filesize == 11);
+    CHECK_FALSE(cache.stat({root, "two"}, info));
+}
+
+TEST_CASE("mount-cache: WATCH invalidates a parent and prevents stale listing publication") {
+    mount_cache cache;
+    cache.bind({root, "dir"}, 3);
+    cache.publish({root, "dir/item"}, object_info(7));
+    cache.publish({root, "sibling"}, object_info(8));
+    auto pending = indexed(std::make_shared<listing>());
+    cache.notified({root, "dir"});
+    cache.remember_list({1, 3}, std::move(pending));
+    CHECK_FALSE(cache.list({1, 3}, steady_clock::now()));
+    CHECK_FALSE(cache.resolve({root, "dir/item"}));
+    CHECK(cache.resolve({root, "sibling"}) == inode_key{1, 8});
+    cache.invalidate();
+    CHECK_FALSE(cache.resolve({root, "sibling"}));
+}
+
+TEST_CASE("mount-cache: LRU bounds objects and attribute expiry is independent of names") {
+    mount_cache cache;
+    const auto now = steady_clock::now();
+    for (u64 i = 1; i <= mount_cache::capacity; ++i) cache.remember({1, i}, object_info(i), now);
+    REQUIRE(cache.attributes(root, now));
+    cache.remember({2, 1}, object_info(1), now);
+    CHECK_FALSE(cache.attributes({1, 2}, now));
+    CHECK(cache.attributes(root, now));
+    CHECK_FALSE(cache.attributes(root, now + read_lease, true));
+    cache.bind({root, "late"}, 7, now + read_lease);
+    CHECK_FALSE(cache.attributes(root, now + mount_cache::lifetime));
+    CHECK(cache.resolve({root, "late"}, now + mount_cache::lifetime) == inode_key{1, 7});
+}
+
+TEST_CASE("mount-cache: speculative lists yield to foreground entries and obey expiry") {
+    mount_cache cache;
+    const auto now = steady_clock::now();
+    auto items = std::make_shared<listing>(1);
+    cache.remember_list(root, indexed(items, 0, now));
+    cache.remember_list({1, 2}, indexed(items, 0, now), true);
+    auto large = std::make_shared<listing>(mount_cache::entry_limit - 1);
+    cache.remember_list({1, 3}, indexed(large, 0, now));
+    CHECK_FALSE(cache.list({1, 2}, now));
+    CHECK(cache.list(root, now) == items);
+    CHECK_FALSE(cache.list(root, now + mount_cache::lifetime));
+    cache.remember_list(root, indexed(std::make_shared<listing>(mount_cache::entry_limit + 1)));
+    CHECK_FALSE(cache.list(root, now));
 }

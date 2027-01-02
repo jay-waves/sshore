@@ -27,7 +27,7 @@ bool mount_client::read_write() const { return impl->mounts.writable; }
 
 void mount_client::initialize(str_view name, str_view key) {
     const auto root = impl->next_fid++;
-    arr batch{sfs::negotiate(!impl->mounts.writable, true, true),
+    arr batch{sfs::negotiate(true, true, true),
               request(msg::attach{root, u8(impl->mounts.writable), name})};
     if (impl->exchange(batch, [&](u32 i, response &r) {
             if (r.kind == sfs::result::status) throw std::runtime_error("Export attachment failed");
@@ -43,8 +43,8 @@ void mount_client::initialize(str_view name, str_view key) {
     auto top = resolve("/");
     if (!top || top->name != "/" || !top->info.directory)
         throw std::runtime_error("Cannot resolve exported root");
-    if (!impl->mounts.writable)
-        impl->cache.metadata.remember("/", top->info);
+    impl->mounts.virtual_root = top->info.id.path;
+    impl->cache.publish(impl->mounts.reference(impl->mounts.locate("/")), top->info);
 }
 
 bool mount_client::mounted(const str &point) {

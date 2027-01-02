@@ -18,6 +18,15 @@ address mount_detail::attachments::locate(str_view path) const {
     return {best->id, relative};
 }
 
+named_object mount_detail::attachments::reference(address target) const {
+    auto [id, path] = target;
+    if (path.starts_with('/')) path.remove_prefix(1);
+    if (!id) return {{0, virtual_root}, path};
+    for (const auto &[key, root] : roots)
+        if (root.id == id) return {{id, root.root_qid}, path};
+    throw std::logic_error("unknown attachment");
+}
+
 str mount_detail::attachments::attached(str_view key, file_id id, response &r) {
     const auto a = r.decode<sfs::attached>();
     if (a.writable > 1 || (ssh && writable != bool(a.writable)) ||
@@ -35,10 +44,10 @@ str mount_detail::attachments::attached(str_view key, file_id id, response &r) {
             throw std::runtime_error("Invalid export platform");
         notifications = a.features & 1;
         leases = a.features & 4;
-        if ((writable && notifications) || (!writable && leases) || (a.features & ~7u))
+        if (a.features & ~7u)
             throw std::runtime_error("Invalid export features");
     }
-    roots.emplace(str(key), attachment{id, mount_prefix(str(a.root), windows_paths)});
+    roots.emplace(str(key), attachment{id, mount_prefix(str(a.root), windows_paths), a.id.path});
     return str(a.root);
 }
 
@@ -89,8 +98,17 @@ int mount_client::mkdir(name entry, unsigned mode) {
     auto guard = impl->queue.acquire();
     auto target = impl->resolve_name(entry);
     if (!target) return target.error();
-    int rc = impl->call(msg::mkdir{target->base, target->path, mode}, [](u32, response &r) { r.attributes(); }, &guard);
-    ++impl->cache.generation;
+    auto &cache = impl->cache;
+    const auto ref = impl->reference(entry, *target);
+    const auto edge = cache.parent(ref);
+    const auto epoch = cache.generation;
+    opt<attrs> info;
+    int rc = impl->call(msg::mkdir{target->base, target->path, mode},
+                        [&](u32, response &r) { info = describe(r); }, &guard);
+    const bool current = epoch == cache.generation;
+    cache.changed();
+    if (edge) cache.forget(*edge);
+    if (!rc && current && info) cache.publish(ref, *info);
     return rc;
 }
 
@@ -99,8 +117,11 @@ int mount_client::remove(name entry, bool directory) {
     auto guard = impl->queue.acquire();
     auto target = impl->resolve_name(entry);
     if (!target) return target.error();
+    auto &cache = impl->cache;
+    const auto edge = cache.parent(impl->reference(entry, *target));
     int rc = impl->call(msg::unlinkat{target->base, target->path, u8(directory)}, {}, &guard);
-    ++impl->cache.generation;
+    cache.changed();
+    if (edge) cache.forget(*edge);
     return rc;
 }
 
@@ -111,8 +132,20 @@ int mount_client::rename(name from, name to, bool replace) {
     if (!src) return src.error();
     auto dst = impl->resolve_name(to);
     if (!dst) return dst.error();
+    auto &cache = impl->cache;
+    const auto source = impl->reference(from, *src);
+    const auto target = impl->reference(to, *dst);
+    const auto old_name = cache.parent(source);
+    const auto new_name = cache.parent(target);
+    const auto moved = cache.resolve(source);
+    const auto epoch = cache.generation;
     int rc = impl->call(msg::renameat{src->base, src->path, dst->base, dst->path, u8(replace)}, {}, &guard);
-    ++impl->cache.generation;
+    const bool current = epoch == cache.generation;
+    cache.changed();
+    if (old_name) cache.forget(*old_name);
+    if (new_name) cache.forget(*new_name);
+    if (!rc && current && moved && new_name && moved->first == new_name->base.first)
+        cache.bind(*new_name, moved->second);
     return rc;
 }
 } // namespace ssho

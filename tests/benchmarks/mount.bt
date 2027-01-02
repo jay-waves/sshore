@@ -1,0 +1,47 @@
+// Run from the repository root. Restrict filesystem events to traced exports.
+usdt:target/linux-x64/bin/ssho-mount:ssho:begin
+/arg0 == 1/
+{
+    @client[pid(init), arg1] = count();
+}
+
+usdt:target/linux-x64/bin/ssho-export:ssho:begin
+/arg0 == 2/
+{
+    @export[pid(init)] = tid(init);
+    @server[pid(init), arg1] = count();
+}
+
+uprobe:target/linux-x64/bin/ssho-mount:_ZN4ssho12mount_client4statE*,
+uprobe:target/linux-x64/bin/ssho-mount:_ZN4ssho12mount_client4walkE*,
+uprobe:target/linux-x64/bin/ssho-mount:_ZN4ssho12mount_client4openE*
+{
+    @calls[pid(init), ustack(raw, 8)] = count();
+}
+
+tracepoint:syscalls:sys_enter_openat2,
+tracepoint:syscalls:sys_enter_newfstat,
+tracepoint:syscalls:sys_enter_newfstatat,
+tracepoint:syscalls:sys_enter_getdents64,
+tracepoint:syscalls:sys_enter_pread64,
+tracepoint:syscalls:sys_enter_pwrite64,
+tracepoint:syscalls:sys_enter_pwritev2,
+tracepoint:syscalls:sys_enter_fsync,
+tracepoint:syscalls:sys_enter_renameat2
+/@export[pid(init)]/
+{
+    @fs[pid(init), probe, tid(init) == @export[pid(init)]] = count();
+}
+
+uprobe:target/linux-x64/bin/ssho-export:_ZN4ssho3fio10open_childE*
+{
+    @opens[pid(init), ustack(raw, 8)] = count();
+}
+
+tracepoint:sched:sched_process_exit
+/pid(init) == tid(init) && @export[pid(init)]/
+{
+    delete(@export, pid(init));
+}
+
+END { clear(@export); }

@@ -84,12 +84,12 @@ inline reply status(u32 value = code::ok) {
 
 // Owned by one request. Produce another bounded frame only after the
 // transport has accepted the preceding one. A thrown error ends the stream.
-using reply_stream = std::move_only_function<reply()>;
+using reply_stream = std::move_only_function<reply(str)>;
 
 template<class Next, class Encode>
 reply_stream records(Next next, Encode encode) {
-    return [next = std::move(next), encode]() mutable {
-        reply out(sfs::result::chunk);
+    return [next = std::move(next), encode](str storage) mutable {
+        reply out(sfs::result::chunk, std::move(storage));
         out.add(u32{});
         u32 count{};
         while (out.data.size() < transfer_block) {
@@ -176,7 +176,7 @@ struct sfs_session {
         auto rights = flags & fio::access::data;
         auto f = request.path.empty() ? fio::reopen(loc.base, rights)
                                       : fio::open_file(loc.base, loc.name, rights, create, (request.mode & 0200) != 0);
-        auto claim = tree.read_only ? nullptr : fids.claim_for(f);
+        auto claim = fids.claim_for(f);
         if (flags & sfs::truncate) {
             ++revision;
             f.resize(0);
@@ -309,14 +309,23 @@ struct sfs_session {
         };
         if (auto entries = tree.children(request.base, request.path)) {
             auto prefix = request.path.empty() || request.path == "/" ? str("/") : str(request.path) + "/";
-            return records([this, prefix = std::move(prefix), names = vec<str>(entries->begin(), entries->end()),
-                            i = usize{}]() mutable -> opt<directory_entry> {
-                if (i == names.size()) return {};
-                auto &name = names[i++];
+            // Snapshot the grants on the session executor. Disk workers never borrow the tree.
+            vec<std::pair<str, fio::metadata>> children;
+            children.reserve(entries->size());
+            for (const auto &name : *entries) {
                 auto full = prefix + name;
+                auto info = synthetic(full);
                 for (auto &[id, root] : tree.roots)
-                    if (root.name == full) return directory_entry{name, root.handle.stat()};
-                return directory_entry{name, synthetic(full)};
+                    if (root.name == full) {
+                        info = root.handle.stat();
+                        break;
+                    }
+                children.emplace_back(name, info);
+            }
+            return records([items = std::move(children), i = usize{}]() mutable -> opt<directory_entry> {
+                if (i == items.size()) return {};
+                const auto &[name, info] = items[i++];
+                return directory_entry{name, info};
             }, encode);
         }
         auto loc = fids.resolve(request.base, request.path);

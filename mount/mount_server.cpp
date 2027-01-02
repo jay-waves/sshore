@@ -152,17 +152,13 @@ struct rpc_server {
         block = {str_view(decoded_write).substr(0, size), false};
     }
 
-    template<class M, auto F> reply invoke(input in, reply_stream &stream) {
+    template<class M, auto F> reply invoke(input in) {
         auto request = in.read<M>();
         in.finish();
         if constexpr (requires { requires M::mutating; }) require(!service.tree.read_only, code::denied);
         if constexpr (std::same_as<M, msg::write>) unpack(request.data);
         using result = decltype((service.*F)(request));
-        if constexpr (std::same_as<result, reply_stream>) {
-            static_assert(sfs::accepts(M::opcode, sfs::result::chunk));
-            stream = (service.*F)(request);
-            return stream();
-        } else if constexpr (std::is_void_v<result>) {
+        if constexpr (std::is_void_v<result>) {
             (service.*F)(request);
             return status();
         } else {
@@ -175,7 +171,7 @@ struct rpc_server {
 
     template<auto... Methods>
     static consteval auto handlers() {
-        arr<reply (rpc_server::*)(input, reply_stream &), 256> table{};
+        arr<reply (rpc_server::*)(input), 256> table{};
         auto bind = [&]<auto Method>() {
             using M = decltype(operand(Method));
             auto &slot = table[u8(M::opcode)];
@@ -186,11 +182,11 @@ struct rpc_server {
         return table;
     }
 
-    reply dispatch(sfs::op op, u32 id, input in, reply_stream &stream) {
+    reply dispatch(sfs::op op, u32 id, input in) {
         using S = sfs_session;
         static constexpr auto table = handlers<
             &S::walk, &S::write, &S::statfs, &S::getattr, &S::setattr, &S::readlink, &S::resolve,
-            &S::readdir, &S::fsync, &S::lock, &S::mkdir, &S::renameat, &S::unlinkat, &S::match>();
+            &S::fsync, &S::lock, &S::mkdir, &S::renameat, &S::unlinkat, &S::match>();
 
         if (op == sfs::op::watch) {
             require(bool(monitor), code::unsupported);
@@ -216,7 +212,7 @@ struct rpc_server {
         }
         auto handler = table[u8(op)];
         require(handler != nullptr);
-        return (this->*handler)(in, stream);
+        return (this->*handler)(in);
     }
 
     std::stop_source stop;
@@ -280,21 +276,32 @@ struct rpc_server {
     u32 busy{}; // One bit per reply buffer, owned by the executor.
     capy::async_event progress;
 
-    static task<reply> disk_read(const read_job &job, bool compress, str storage) {
+    static task<reply> disk_frame(read_job &job, bool compress, str storage) {
         co_return read_reply(job, compress, std::move(storage));
     }
 
-    task<void> bulk(read_job job, str &buffer, u32 id) {
-        auto out = co_await capy::run(disk->get_executor())(disk_read(job, snappy, std::move(buffer)));
-        job.file.reset();
-        // At most one bulk writer can queue at the shared output. A lookup
-        // or notification can then pass the rest of a completed read batch.
-        auto [ec] = co_await bulk_writer.lock();
-        if (ec) throw std::system_error(ec);
-        std::lock_guard lock(bulk_writer, std::adopt_lock);
-        co_await link.write(out.frame(id));
-        SSHO_PROBE(end, exporter, job.opened ? sfs::op::openat : sfs::op::read, id, out.data.size());
-        buffer = std::move(out.data);
+    static task<reply> disk_frame(reply_stream &stream, bool, str storage) {
+        co_return respond([&] { return stream(std::move(storage)); });
+    }
+
+    template<class Job>
+    task<void> bulk(Job job, str &buffer, u32 id, sfs::op code) {
+        [[maybe_unused]] usize sent{};
+        for (;;) {
+            auto out = co_await capy::run(disk->get_executor())(disk_frame(job, snappy, std::move(buffer)));
+            const bool more = out.type() == u8(sfs::result::chunk);
+            if constexpr (std::same_as<Job, read_job>) job.file.reset();
+            else if (!more) job = nullptr;
+            // Let metadata replies pass between directory chunks and completed reads.
+            auto [ec] = co_await bulk_writer.lock();
+            if (ec) throw std::system_error(ec);
+            std::lock_guard lock(bulk_writer, std::adopt_lock);
+            co_await link.write(out.frame(id));
+            sent += out.data.size();
+            buffer = std::move(out.data);
+            if (!more) break;
+        }
+        SSHO_PROBE(end, exporter, code, id, sent);
     }
 
     // Construct the task inside Capy's frame allocator scope.
@@ -309,6 +316,12 @@ struct rpc_server {
                     progress.set();
                 }
             });
+    }
+
+    void submit(auto job, u32 id, sfs::op code) {
+        if (!disk) disk.emplace(std::clamp<unsigned>(std::thread::hardware_concurrency(), 2, slots));
+        const auto index = std::countr_one(busy);
+        launch(u32{1} << index)(bulk(std::move(job), buffers[index], id, code));
     }
 
     task<void> drain(usize limit = 0) {
@@ -357,8 +370,8 @@ struct rpc_server {
             root = std::move(*tree.local);
         }
         if (!attached) {
-            service.leases = (features & 4) && !tree.read_only;
-            if ((features & 1) && tree.read_only) {
+            service.leases = features & 4;
+            if (features & 1) {
                 try {
                     monitor = export_fs::monitor(link.context, stop.get_token());
                 } catch (const std::system_error &) {
@@ -419,18 +432,20 @@ struct rpc_server {
                 SSHO_PROBE(end, exporter, op, id, ack.data.size());
                 continue;
             }
-            reply_stream stream;
             opt<reply> result;
             try {
+                if (code == sfs::op::readdir) {
+                    if (busy == full) co_await drain(slots - 1);
+                    submit(service.readdir(in.decode<msg::readdir>()), id, code);
+                    continue;
+                }
                 if (code == sfs::op::read || code == sfs::op::openat) {
                     auto job = code == sfs::op::read ? service.read(in.decode<msg::read>())
                                                      : service.openat(in.decode<msg::openat>());
                     job.range.count = std::min(job.range.count, transfer_block);
                     if (job.range.count > 4096) {
                         if (busy == full) co_await drain(slots - 1);
-                        if (!disk) disk.emplace(std::clamp<unsigned>(std::thread::hardware_concurrency(), 2, slots));
-                        const auto index = std::countr_one(busy);
-                        launch(u32{1} << index)(bulk(std::move(job), buffers[index], id));
+                        submit(std::move(job), id, code);
                         continue;
                     }
                     result = read_reply(job, snappy);
@@ -440,7 +455,7 @@ struct rpc_server {
                     service.fids.clunk(close.handle);
                     result = status();
                 } else {
-                    result = dispatch(code, id, in, stream);
+                    result = dispatch(code, id, in);
                 }
             } catch (failure e) {
                 result = status(e.code);
@@ -449,16 +464,10 @@ struct rpc_server {
                 result = error_reply(e.code());
             }
             auto &out = *result;
-            [[maybe_unused]] usize sent{};
-            for (;;) {
-                co_await link.write(out.frame(id));
-                sent += out.data.size();
-                if (out.type() != u8(sfs::result::chunk)) break;
-                out = respond(stream);
-            }
+            co_await link.write(out.frame(id));
             if (out.type() == u8(sfs::result::subscribed))
                 streams.at(id)->acknowledged.set();
-            SSHO_PROBE(end, exporter, op, id, sent);
+            SSHO_PROBE(end, exporter, op, id, out.data.size());
         }
         if (busy) co_await drain();
     }

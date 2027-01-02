@@ -109,7 +109,7 @@ task<results<>> exercise(stdio_stream &stream, bool readonly) {
     auto [rejected] = co_await peer.exchange(invalid, [](u32, response r) { status(r, code::malformed); });
     if (rejected) co_return {rejected};
 
-    // Cross the exporter's 2 MiB admission window before the mutation barrier.
+    // Cross the exporter's 2 MiB admission window.
     constexpr u32 blocks = 12;
     vec<request> batch;
     for (u32 i = 0; i < blocks; ++i)
@@ -130,25 +130,26 @@ task<results<>> exercise(stdio_stream &stream, bool readonly) {
     // Insert a fresh binding while the disk pool still borrows the original.
     batch.emplace_back(msg::openat{root, 99, sfs::read, 0, "moved"});
     batch.emplace_back(msg::clunk{99});
-    batch.emplace_back(msg::setattr{.base = handle,
-                                    .flags = attr_size, .size = 37});
-    batch.emplace_back(msg::clunk{handle});
-    batch.emplace_back(msg::getattr{root, "moved"});
     auto [read_error] = co_await peer.exchange(batch, [](u32 index, response r) {
         if (index < blocks) {
             check(r.kind == sfs::result::data && r.string() == str(transfer_block, char(index)));
             if (index == blocks - 1) check(r.number<u8>() == 1);
         } else if (index == blocks || index == blocks + 1) {
             check(r.kind == sfs::result::attrs && r.attributes().size == blocks * transfer_block);
-        } else if (index == blocks + 2 || index == blocks + 4) {
-            return status(r);
-        } else {
-            check(r.kind == sfs::result::attrs);
-            check(r.attributes().size == 37);
-        }
+        } else return status(r);
         r.finish();
     });
     if (read_error) co_return {read_error};
+
+    // A pin keeps the object alive, but does not freeze its contents during truncation.
+    arr truncate{request(msg::setattr{.base = handle, .flags = attr_size, .size = 37}),
+                 request(msg::clunk{handle}), request(msg::getattr{root, "moved"})};
+    auto [resized] = co_await peer.exchange(truncate, [](u32 i, response r) {
+        if (i == 1) return status(r);
+        check(r.kind == result::attrs && r.attributes().size == 37);
+        r.finish();
+    });
+    if (resized) co_return {resized};
 
     // Walked objects survive rename. A second open relative to a directory
     // gets its own rights. Clunk only retires the named reference.

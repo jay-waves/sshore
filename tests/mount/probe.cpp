@@ -460,7 +460,9 @@ int serve_mount(mount_client &remote, mount_lifetime &lifetime) {
     }
     if (fixture == "parallel-probe") {
         mount_client::file file{};
-        if (remote.open(document.c_str(), file)) throw std::runtime_error("parallel open failed");
+        // Both reads must cross the wire for the peer to reverse their reply order.
+        if (remote.open(document, file, O_RDONLY, 0, nullptr, {}))
+            throw std::runtime_error("parallel open failed");
         auto read = [&](u64 offset, char expected) {
             str buffer(4096, 0);
             return file.read(offset, buffer.data(), buffer.size()) == 4096 &&

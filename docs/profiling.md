@@ -78,6 +78,35 @@ lack an end event. Unmatched starts are discarded when tracing stops. The histog
 includes wall time across coroutine suspension. Use perf for on-CPU samples and
 Heaptrack for allocation stacks. Recheck throughput with the `release` preset.
 
+### Mounted filesystem workload
+
+[TestMountedWorkload](../tests/integration/mount_native_test.go) runs the same
+[generated tree](../tests/benchmarks/mountfs/workload.go) through FUSE or WinFsp.
+It includes three passes over 100 names, concurrent reads, write denials, exclusive
+create, append, truncate and replacement with a live handle on the moved file.
+The test logs RPC counts without a system profiler. Set `SSHO_TEST_MOUNT` to the built
+mount worker and keep the exporter beside it.
+
+On Linux, build `integration-local` and run the following commands in separate terminals
+from the repository root. Wait for bpftrace to attach before starting the test.
+
+```sh
+sudo bpftrace tests/benchmarks/mount.bt
+```
+
+```sh
+bin="$PWD/target/linux-x64/bin"
+SSHO_TEST_MOUNT="$bin/ssho-mount" "$bin/integration.test" -test.v -test.run='^TestMountedWorkload$'
+```
+
+Stop the [collector](../tests/benchmarks/mount.bt) with Ctrl-C. It observes all processes
+using those worker binaries. Compare client and server counts by opcode without adding them
+together. A batch may carry several requests. The last key of `@fs` is true on the exporter
+dispatch thread and false on other threads. Resolve raw worker stack addresses while the
+matching binaries are available, for example with `addr2line -Cfe "$bin/ssho-mount" 0xADDRESS`.
+Optimized builds can omit frames. The two processes and coroutine suspensions separate
+the stacks, so use the existing USDT tags to correlate individual requests.
+
 ### Inspecting coroutine call paths
 
 Sample the worker while the benchmark runs. Stop collection before the worker exits so

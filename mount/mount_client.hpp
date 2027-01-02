@@ -25,10 +25,6 @@ public:
         state *impl{};
         u64 handle{}, scope{};
         qid identity{};
-        attrs snapshot{};
-        u64 snapshot_epoch{};
-        steady_clock::time_point expires{};
-        void remember(const attrs &, u64 epoch);
         str watch_path;
         auto key() const { return std::pair{scope, identity.path}; }
 

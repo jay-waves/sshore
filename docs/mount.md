@@ -43,12 +43,11 @@ On the exporter, CLUNK drops the binding. Root revocation waits for outstanding 
 - The fid table and each bulk READ coroutine share the opened file through a `file_pin`.
   The coroutine releases its pin when disk work finishes. Only the reply buffer stays
   reserved through output. Rebinding the number cannot retarget a read.
-- READ, GETATTR and READDIR take identity directly from the open file. Its WATCH hint
-  only selects subscriptions and cache invalidation. Each cached value retains its own
-  invalidation path so callbacks never walk a table of open files.
-- Each fid owns its attribute snapshot. Epoch changes invalidate snapshots across aliases.
-  Read-only snapshots expire in one second and writable ones in 10 ms. WinFsp requests
-  fresh size for constrained writes and positional handles writing at EOF.
+- A fid owns one open instance. Its WATCH path is a subscription hint. Closing it retires
+  its read window and sends CLUNK. No name or object entry owns a fid.
+- The [object cache](../mount/mount_cache.hpp) owns attributes by attachment and qid.path.
+  Handles reuse those attributes for 10 ms. WinFsp requests fresh size for constrained
+  writes and positional handles writing at EOF.
 - A write or size change invalidates read windows once on completion, including partial
   failure. Overlapping reads may return old bytes. Only the current epoch can publish,
   and all fragments of a leased read must carry the same nonzero revision.
@@ -89,11 +88,11 @@ and drive. When a Windows host exports `/`, its logical drives appear as `c`, `d
 The default allows writes and deletion. Use `--read-only` to disable mutations.
 The remote tree must be trusted.
 
-Small sequential reads on the default mount can grow to 256 KiB per request.
+Small sequential reads on either mount can grow to 256 KiB per request.
 Only the next contiguous read on that handle can consume the remaining bytes.
-Writes and truncations through this mount discard pending read-ahead on all handles.
+Writes and truncations discard read-ahead across handles of the same object.
 Other clients and server-side writers can change bytes already in flight or prefetched.
-Writable mounts use weak consistency. A read grant expires 10 ms from request start.
+Both access modes use weak consistency. A read grant expires 10 ms from request start.
 Another exporter can acknowledge a write while granted bytes are still readable.
 This interval bounds reuse of those bytes only. Reads spanning blocks have no snapshot.
 Writes wait for a reply. Use explicit sync for durability.
@@ -137,11 +136,13 @@ interval. On Windows, thread pool I/O callbacks wake the Capy coroutine when a d
 read completes. Neither platform needs a timer for idle subscriptions.
 
 OPENAT first reads and ordinary READs use the same pinned file and range operation.
-Each bulk read holds one of eight slots through the last byte of its reply. Disk workers
-read and compress blocks. Only one bulk writer at a time can enter the shared output queue,
+Bulk reads and READDIR streams share eight slots, held through the last byte of each reply.
+Disk workers read and compress blocks or enumerate an owned directory cursor one frame at a time.
+The session snapshots virtual entries before sending work to the pool.
+Only one bulk writer at a time can enter the shared output queue,
 so lookups and notifications can pass the rest of a batch. Independent read opens,
 WALK, GETATTR and writes can pass pending disk reads. CLUNK unbinds a file immediately.
-Revoking an attachment drains all outstanding reads. Small reads, metadata operations
+Revoking an attachment drains all outstanding bulk work. Small reads, metadata operations
 and filesystem writes still run synchronously
 on the session executor and can delay other work on slow storage.
 
@@ -150,21 +151,29 @@ See [mount verification](../BUILD.md#mount-verification) for real filesystem tes
 
 ## Change notification and teardown
 
-Read-only attributes expire after one second and directory listings after five seconds.
-An opened directory checks its attachment and qid before reusing a named snapshot.
+Both access modes negotiate WATCH and read leases. ATTACH supplies the root qid.
+Each cached directory maps a child name to a qid or a negative result. WALK populates
+each traversed edge and the final attributes. Relative operations start at the directory
+fid’s identity. Full paths are only routing inputs, never cache keys.
+
+Bindings, path attributes and directory snapshots expire after 100 ms. READDIR builds
+a child index outside the session lock. Lookups materialize visited children in the same
+object cache as WALK, OPENAT and GETATTR. A rename retires the source and destination
+bindings and reuses a known moved identity. Descendants stay with their parent object.
+Unlink removes the binding. An open fid continues to address its original object.
+
 WinFsp metadata opens own independent walked fids. FUSE walks each real directory
 before listing its fid. Only virtual grant ancestors need path-based enumeration.
 
-Read-only mounts [prefetch](../mount/mount_directory.cpp) up to ten visible subdirectories.
+Mounts [prefetch](../mount/mount_directory.cpp) up to ten visible subdirectories.
 Four workers share the session queue and yield to foreground requests. Larger directories
 only prefetch children visited in the last 30 days. Direct daemon mounts keep hashed visits
 in the user's cache by account, SSH destination, user and export root. Reverse mounts use
 session history.
 
-Writable mounts reuse successful path GETATTR results for up to 10 ms. Local mutations
-advance the session generation, invalidating these results across aliases and preventing
-older replies from repopulating the cache. Missing names and directory listings remain
-uncached on writable mounts. Changing grants invalidates
+Local mutations advance the session generation. Older replies cannot repopulate the cache.
+WATCH delivery can shorten a lease. Installing a watch never extends it. FUSE caches positive
+names for 10 ms and always consults the worker for attributes and data. Changing grants invalidates
 cached metadata and file data. Revocation retires the affected export handles. Data already
 delivered to applications cannot be recalled. Shared FUSE volumes use direct I/O so reads
 continue to pass through the worker.

@@ -70,14 +70,14 @@ int mount_client::state::call(opt<request> subscription, request req, const call
 
 void subscriptions::invalidate() {
     for (auto &sub : dirs) sub.deadline = {};
-    cache.invalidate({});
+    cache.invalidate();
 }
 
 void subscriptions::apply() {
     if (!mounts.notifications || !changed.exchange(false)) return;
     if (reset.exchange(false)) return invalidate();
     for (auto &sub : dirs)
-        if (sub.dirty && sub.dirty->exchange(false)) cache.invalidate(sub.name);
+        if (sub.dirty && sub.dirty->exchange(false)) cache.notified(mounts.reference(mounts.locate(sub.name)));
 }
 
 opt<request> subscriptions::prepare(str_view name) {
@@ -98,7 +98,8 @@ opt<request> subscriptions::prepare(str_view name) {
             dirs.front().dirty.reset();
         } else dirs.push_front({str(name)});
     }
-    if (!dirs.front().dirty) cache.invalidate(name, false);
+    // Installing a watch does not change a binding or extend its lease.
+    // A failed subscription or a change during setup invalidates it in finish().
     return request(msg::watch{base, relative});
 }
 
@@ -140,6 +141,6 @@ void subscriptions::finish(opening &pending) {
     sub.dirty = std::move(pending.dirty);
     if (sub.deadline != steady_clock::time_point{})
         sub.deadline = steady_clock::now() + (sub.tag ? 30s : 1s);
-    if (!sub.tag || sub.dirty->exchange(false)) cache.invalidate(sub.name);
+    if (!sub.tag || sub.dirty->exchange(false)) cache.notified(mounts.reference(mounts.locate(sub.name)));
 }
 } // namespace ssho

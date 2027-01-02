@@ -180,19 +180,19 @@ by file identity through an abstract Unix socket or named event. One exporter
 can grant read leases. A competing writer signals revocation and acknowledges
 the mutation without waiting for outstanding grants to expire. Other sessions may
 reuse older bytes until expiry. Revocation lasts until the owner closes its handles.
-External writers, separate hosts and read-only mounts do not join this protocol.
+Read-only and writable mounts participate equally. External writers and separate hosts do not.
 There is no write-back or distributed exclusive write lease.
 
 In both modes, consecutive reads of at least 4 KiB on the same handle can double
-the request size up to one 256 KiB transfer block. A writable stream that consumes a full prefetch
+the request size up to one 256 KiB transfer block. A stream that consumes a full prefetch
 within the first quarter of its lease can quadruple the next request up to the same cap.
 The first miss requests the caller's size. Larger requests retain their normal batching. The
 [file handle](../mount/mount_file.cpp) returns only the requested prefix and moves
 the buffer into the cache if no invalidation occurred during the transfer.
-Without a first block the first writable read records only position and length. The next
+Without an inline block the first read records only position and length. The next
 contiguous request can grow. Unread bytes expire after 10 ms, with no renewal on
-hits. A seek drops the window. On completion of a write, truncating OPENAT or size
-SETATTR, the client clears the read windows and advances the generation once.
+hits. An explicit EOF permits a shorter cached read. A seek drops the window. On completion of a write, truncating OPENAT or size
+SETATTR, the client retires the affected object’s read windows and advances the generation.
 Overlapping reads can return old bytes. A stale generation cannot refill the cache. This covers aliases, partial writes and lost mutation replies.
 Changes from outside the session do not participate in this invalidation.
 
@@ -221,7 +221,7 @@ on the last block of the entire write, even when the transfer spans several batc
 - Treat a lost mutation reply as an unknown outcome. Never retry it automatically.
   Unlike [NFSv4.1 sessions](https://www.rfc-editor.org/rfc/rfc8881#section-2.10.6),
   v9 has no persistent replay cache. Discard handles and cached state on disconnect.
-- Writable fid snapshots expire after 10 ms. Do not infer EOF from
+- Handles reuse shared object attributes for at most 10 ms. Do not infer EOF from
   cached size alone. A directory listing is not an atomic snapshot.
 
 READ blocks (including those in OPENAT) and WRITE set bit 31 of the string length when compressed. The lower bits count
@@ -237,7 +237,8 @@ the [C++ probe](../tests/mount/probe.cpp) through a real wolfSSH connection to a
 SSH server forwarding the exec channel to ssho-export. Run the test with verbose Go output
 to see p50 and p99 for 1,000 six-byte open/read/close operations after warm-up. This covers
 the SSH transport and RPC without the kernel mount driver. [Fragmentation tests](../tests/mount/sfs.cpp) reorder replies and inject
-malformed frames. The client permits one active batch per stream. A failed transport or
-invalid frame retires the stream. A slow READDIR currently delays subsequent operations.
+malformed frames. Independent batches share the transport.
+A failed transport or invalid frame retires the stream. READDIR uses the same bounded disk pool
+as bulk reads and yields the output between frames.
 
 See [mount benchmarks](benchmark.md) and [verification](../BUILD.md#mount-verification).

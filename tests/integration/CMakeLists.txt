@@ -23,7 +23,7 @@ integration_test(local mount "^Test(NativeMount.*)$"
     "TMP=${CMAKE_BINARY_DIR}/tmp" "TEMP=${CMAKE_BINARY_DIR}/tmp"
     "SSHO_MOUNT_PROBE=$<TARGET_FILE:ssho-mount-probe>" "SSHO_FS_SERVER=$<TARGET_FILE:ssho-export>")
 
-set(mount_pattern "MountCLI|MountWorkerShutdown|ReverseMountDisconnect")
+set(mount_pattern "MountCLI|MountedWorkload|MountWorkerShutdown|ReverseMountDisconnect")
 if(WIN32)
     add_custom_target(fast-daemon
         COMMAND ${go_cmd} build -tags=testclock -o "${bin}/fast-daemon.exe" ./cmd/ssho

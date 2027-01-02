@@ -92,7 +92,9 @@ struct address { file_id base; str_view path; };
 struct attachments {
     bool ssh, writable{}, windows_paths{}, leases{}, notifications{};
     str root{"/"}, home{"/"}, hostname;
-    struct attachment { file_id id; str prefix; };
+    struct attachment { file_id id; str prefix; u64 root_qid; };
+    u64 virtual_root{};
+    named_object reference(address target) const;
     std::map<str, attachment, std::less<>> roots;
     bool has_scope(file_id id) const {
         return std::ranges::any_of(roots, [id](const auto &root) { return root.second.id == id; });
@@ -156,7 +158,7 @@ struct mount_client::state {
     mount_cache cache;
     mount_detail::subscriptions watches{mounts, cache};
     file_id next_fid{1};
-    void bind_file(file &, file_id, file_id scope, str_view parent, const attrs &, u64 epoch);
+    void bind_file(file &, file_id, file_id scope, name, const attrs &);
     int exchange(std::span<sfs::request>, const callback &, session_queue::lease * = nullptr);
     int call(sfs::request, const callback & = {}, session_queue::lease * = nullptr);
     int call(opt<sfs::request>, sfs::request, const callback &, session_queue::lease * = nullptr);
@@ -175,6 +177,10 @@ struct mount_client::state {
         if (entry.dir->impl != this) return std::unexpected(-EXDEV);
         if (entry.path.starts_with('/')) return std::unexpected(-EINVAL);
         return address{entry.dir->handle, entry.path};
+    }
+    named_object reference(name entry, address target) const {
+        if (entry.dir) return {entry.dir->key(), target.path};
+        return mounts.reference(target);
     }
     address route(address target) const { return target.base ? target : mounts.locate(target.path); }
     int update_attributes(address, attribute_update, attrs *, file *owner = nullptr);
