@@ -94,9 +94,9 @@ TEST_CASE("mount-cache: invalidation respects subtree boundaries") {
     cache.invalidate("/");
     REQUIRE_FALSE(cache.find("/src2/file"));
     REQUIRE_FALSE(cache.list("/src2"));
-    cache.remember_inode({1, 0}, attrs{});
+    cache.remember("/root", attrs{});
     cache.invalidate({});
-    CHECK_FALSE(cache.inode({1, 0}));
+    CHECK_FALSE(cache.find("/root"));
 }
 
 TEST_CASE("mount-cache: LRU eviction and metadata expiry") {
@@ -151,11 +151,9 @@ TEST_CASE("mount-cache: speculative listings yield to foreground listings") {
 
 TEST_CASE("mount-cache: qid paths are scoped to an attachment") {
     metadata_cache cache;
-    cache.remember_inode({1, 0}, attrs{42, 0, false});
-    REQUIRE(cache.inode({1, 0}));
-    REQUIRE_FALSE(cache.inode({2, 0}));
-    cache.remember_inode({2, 0}, attrs{12, 0, false});
-    cache.forget({1, 0});
-    REQUIRE_FALSE(cache.inode({1, 0}));
-    REQUIRE(cache.inode({2, 0})->filesize == 12);
+    const auto now = steady_clock::now();
+    auto entries = std::make_shared<listing>();
+    cache.remember_list("/dir", entries, now, false, {1, 0});
+    REQUIRE(cache.list("/dir", now, true, {1, 0}) == entries);
+    REQUIRE_FALSE(cache.list("/dir", now, true, {2, 0}));
 }

@@ -36,16 +36,17 @@ TEST_CASE("shoreFS rename matches the wire bytes and borrows names") {
 
 TEST_CASE("shoreFS write preserves big-endian offsets and flagged binary data") {
     using namespace std::literals;
-    constexpr auto wire = "\0\0\0\x1c\x76\0\0\0\x07"
+    constexpr auto wire = "\0\0\0\x1d\x76\0\0\0\x07"
                           "\0\0\0\0\0\0\0\x01\x01\x02\x03\x04\x05\x06\x07\x08"
-                          "\x80\0\0\x03" "a\0b"sv;
+                          "\x80\0\0\x03" "a\0b\0"sv;
     auto request = sfs::write_at(1, 0x0102030405060708ULL, "a\0b"sv, true);
     auto frame = request.frame(7);
     CHECK(frame == wire);
     sfs::reader<sfs::invalid_reply> in{wire.substr(9)};
-    auto [handle, offset, data] = in.decode<sfs::msg::write>();
+    auto [handle, offset, data, attributes] = in.decode<sfs::msg::write>();
     CHECK(handle == 1);
     CHECK(offset == 0x0102030405060708ULL);
+    CHECK_FALSE(attributes);
     CHECK(data.compressed);
     CHECK(data.bytes == "a\0b"sv);
 }

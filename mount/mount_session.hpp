@@ -177,7 +177,7 @@ struct mount_client::state {
         return address{entry.dir->handle, entry.path};
     }
     address route(address target) const { return target.base ? target : mounts.locate(target.path); }
-    int update_attributes(address, attribute_update, attrs *);
+    int update_attributes(address, attribute_update, attrs *, file *owner = nullptr);
     bool apply_changes() {
         if (!rpc.connected()) return false;
         watches.apply();

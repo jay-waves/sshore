@@ -91,7 +91,8 @@ int mount_client::file::sync() {
 
 mount_client::file::file(file &&other) noexcept
     : impl(other.impl), handle(std::exchange(other.handle, 0)), scope(other.scope),
-      identity(other.identity), watch_path(std::move(other.watch_path)) {}
+      identity(other.identity), snapshot(other.snapshot), snapshot_epoch(other.snapshot_epoch),
+      expires(other.expires), watch_path(std::move(other.watch_path)) {}
 
 bool mount_client::file::same_object(const file &other) const {
     return handle && other.handle && impl == other.impl && key() == other.key();
@@ -117,13 +118,13 @@ void mount_client::state::bind_file(file &out, file_id id, file_id scope, str_vi
     out.scope = scope;
     out.identity = info.id;
     out.watch_path = mounts.writable ? str_view{} : parent;
-    if (!mounts.writable && epoch == cache.generation)
-        cache.metadata.remember_inode(out.key(), info, parent);
+    out.remember(info, epoch);
 }
 
 // Retain only the large compression scratch across windows.
 struct mount_client::state::transfer {
     const mount_client::file &object;
+    attrs *updated{};
     state &session = *object.impl;
     str encoded_write;
 
@@ -138,6 +139,7 @@ auto mount_client::state::transfer::window(u64 offset, span<Byte> data,
     constexpr auto op = writing ? session_queue::direction::write : session_queue::direction::read;
     // Bound per-call scratch storage on reverse mounts.
     auto limit = session.rpc.over_ssh() ? sfs::window : 8u;
+    const auto remaining = data.size();
     const auto budget = session.queue.budget(op);
     if (writing || !session.rpc.over_ssh() || budget < transfer_block)
         data = data.first(std::min(data.size(), budget));
@@ -154,10 +156,10 @@ auto mount_client::state::transfer::window(u64 offset, span<Byte> data,
         auto n = std::min<usize>(transfer_block, data.size() - sent);
         if constexpr (writing) {
             str_view bytes(data.data() + sent, n);
-            if (compress_payload(bytes, encoded_write))
-                batch.push_back(sfs::write_at(object.handle, offset + sent, encoded_write, true));
-            else
-                batch.push_back(sfs::write_at(object.handle, offset + sent, bytes));
+            const bool compressed = compress_payload(bytes, encoded_write);
+            if (compressed) bytes = encoded_write;
+            batch.push_back(sfs::write_at(object.handle, offset + sent, bytes, compressed,
+                                          updated && sent + n == remaining));
         } else {
             batch.push_back(sfs::read_at(object.handle, offset + sent, u32(n)));
         }
@@ -173,10 +175,16 @@ auto mount_client::state::transfer::window(u64 offset, span<Byte> data,
             auto code = r.number();
             if constexpr (writing) {
                 if (code && !failure) failure = code == sfs::code::denied ? -EACCES : -EIO;
+                if (!code && updated && sent == remaining && i + 1 == batch.size()) failure = -EIO;
             } else parts[i].count = -EIO;
             return;
         }
-        if constexpr (!writing) {
+        if constexpr (writing) {
+            auto info = describe(r);
+            if (!updated || sent != remaining || i + 1 != batch.size() || !info ||
+                info->id.path != object.identity.path) throw std::runtime_error("invalid WRITE attributes");
+            *updated = *info;
+        } else {
             auto dst = data.subspan(i * transfer_block);
             dst = dst.first(std::min<usize>(dst.size(), transfer_block));
             parts[i] = decode_read(r, dst, session.mounts.leases);
@@ -197,16 +205,22 @@ auto mount_client::state::transfer::window(u64 offset, span<Byte> data,
     return prefix;
 }
 
-int mount_client::file::write(u64 offset, const char *data, size_t size) {
+int mount_client::file::write(u64 offset, const char *data, size_t size, attrs *updated) {
     if (!handle) return -EBADF;
     if (!impl->mounts.writable)
         return -EROFS;
-    state::transfer io{*this};
+    if (!size) return updated ? stat(*updated) : 0;
+    state::transfer io{*this, updated};
     size_t done = 0;
     while (done < size) {
         auto guard = impl->queue.acquire(true);
+        const auto epoch = impl->cache.generation;
         auto batch = io.window(offset + done, span(data + done, size - done), guard);
-        if (batch.count < 0 || done + batch.count == size) impl->cache.invalidate_reads();
+        if (batch.count < 0 || done + batch.count == size) {
+            const bool current = epoch == impl->cache.generation;
+            impl->cache.invalidate_reads();
+            if (current && updated && batch.count >= 0) remember(*updated, impl->cache.generation);
+        }
         if (batch.count < 0)
             return batch.count;
         impl->queue.completed(session_queue::direction::write, batch.count);

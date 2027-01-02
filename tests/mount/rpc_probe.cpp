@@ -113,10 +113,14 @@ task<results<>> exercise(stdio_stream &stream, bool readonly) {
     constexpr u32 blocks = 12;
     vec<request> batch;
     for (u32 i = 0; i < blocks; ++i)
-        batch.push_back(write_at(handle, i * transfer_block, str(transfer_block, char(i))));
+        batch.push_back(write_at(handle, i * transfer_block, str(transfer_block, char(i)), false, i + 1 == blocks));
     batch.emplace_back(msg::fsync{handle});
     batch.emplace_back(msg::renameat{root, "file", root, "moved", 0});
-    auto [written] = co_await peer.exchange(batch, [](u32, response r) { status(r); });
+    auto [written] = co_await peer.exchange(batch, [](u32 i, response r) {
+        if (i + 1 != blocks) return status(r);
+        check(r.kind == result::attrs && r.attributes().size == blocks * transfer_block);
+        r.finish();
+    });
     if (written) co_return {written};
 
     batch.clear();

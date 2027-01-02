@@ -46,10 +46,9 @@ On the exporter, CLUNK drops the binding. Root revocation waits for outstanding 
 - READ, GETATTR and READDIR take identity directly from the open file. Its WATCH hint
   only selects subscriptions and cache invalidation. Each cached value retains its own
   invalidation path so callbacks never walk a table of open files.
-- Read windows track consumption per fid. Read-only inode attributes use attachment
-  and qid.path. Closing a fid leaves shared attributes intact. Directory snapshots
-  can outlive LRU eviction. These caches have
-  different invalidation rules and must not share a single eviction counter.
+- Each fid owns its attribute snapshot. Epoch changes invalidate snapshots across aliases.
+  Read-only snapshots expire in one second and writable ones in 10 ms. WinFsp requests
+  fresh size for constrained writes and positional handles writing at EOF.
 - A write or size change invalidates read windows once on completion, including partial
   failure. Overlapping reads may return old bytes. Only the current epoch can publish,
   and all fragments of a leased read must carry the same nonzero revision.
@@ -162,7 +161,7 @@ only prefetch children visited in the last 30 days. Direct daemon mounts keep ha
 in the user's cache by account, SSH destination, user and export root. Reverse mounts use
 session history.
 
-Writable mounts bypass the attribute and directory caches. Changing grants invalidates
+Writable mounts bypass path and directory caches. Changing grants invalidates
 cached metadata and file data. Revocation retires the affected export handles. Data already
 delivered to applications cannot be recalled. Shared FUSE volumes use direct I/O so reads
 continue to pass through the worker.

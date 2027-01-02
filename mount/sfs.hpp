@@ -4,7 +4,7 @@
 #include "file_types.hpp"
 
 namespace ssho::sfs {
-inline constexpr u32 protocol = 8;
+inline constexpr u32 protocol = 9;
 inline constexpr u32 first_tag = 1;
 using fid = u64;
 inline constexpr fid root_fid = 0;
@@ -77,6 +77,7 @@ struct write {
     fid handle;
     u64 offset;
     block data;
+    u8 attributes{};
 };
 struct clunk {
     static constexpr auto opcode = op::clunk;
@@ -165,6 +166,7 @@ constexpr bool accepts(op request, result reply) {
     case op::read: return reply == result::data;
     case op::readlink:
     case op::resolve: return reply == result::name;
+    case op::write:
     case op::getattr:
     case op::openat:
     case op::setattr:

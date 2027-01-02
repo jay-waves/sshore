@@ -25,6 +25,10 @@ public:
         state *impl{};
         u64 handle{}, scope{};
         qid identity{};
+        attrs snapshot{};
+        u64 snapshot_epoch{};
+        steady_clock::time_point expires{};
+        void remember(const attrs &, u64 epoch);
         str watch_path;
         auto key() const { return std::pair{scope, identity.path}; }
 
@@ -35,12 +39,12 @@ public:
         explicit operator bool() const { return handle != 0; }
         qid id() const { return identity; }
         bool same_object(const file &) const;
-        int stat(attrs &);
+        int stat(attrs &, bool fresh = false);
         list_result list();
         int check_empty();
         int setattr(attribute_update, attrs *updated = nullptr);
         int read(u64, char *, size_t);
-        int write(u64, const char *, size_t);
+        int write(u64, const char *, size_t, attrs *updated = nullptr);
         int sync();
         int try_lock(lock_type, u64 start = 0, u64 length = 0);
         int close();

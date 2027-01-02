@@ -124,7 +124,7 @@ struct context {
             if (r.options != 1) return STATUS_ACCESS_DENIED;
             r.offset = 0; // The native append handle selects EOF atomically.
         } else if (r.options) {
-            if (int rc = file.handle.stat(info)) return status(rc);
+            if (int rc = file.handle.stat(info, true)) return status(rc);
             if (r.options & 1) r.offset = info.filesize;
         }
         if (r.options & 2) {
@@ -134,11 +134,12 @@ struct context {
             }
             r.length = UINT32(std::min<UINT64>(r.length, info.filesize - r.offset));
         }
-        int n = file.handle.write(r.offset, static_cast<const char *>(r.buffer), r.length);
+        int n = file.handle.write(r.offset, static_cast<const char *>(r.buffer), r.length, &info);
         if (n < 0)
             return status(n);
         r.transferred = n;
-        return refresh(r, file);
+        r.info = describe(info, true);
+        return STATUS_SUCCESS;
     }
 
     NTSTATUS refresh(request &r, opened &file) {

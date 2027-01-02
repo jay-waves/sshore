@@ -30,8 +30,8 @@ static void check_writes(mount_client &remote, const str &root) {
     // Span multiple blocks, then overwrite inside a previously read window.
     std::string data(3 * 256 * 1024 + 1, 'a');
     std::string window(4096, 0);
-    bool ok = file.write(0, data.data(), data.size()) == int(data.size()) &&
-              !file.stat(info) && info.filesize == data.size() &&
+    bool ok = file.write(0, data.data(), data.size(), &info) == int(data.size()) &&
+              info.filesize == data.size() && !file.stat(info) && info.filesize == data.size() &&
               file.read(1, window.data(), window.size()) == int(window.size()) &&
               file.write(1, "XY", 2) == 2 &&
               file.read(1, window.data(), 2) == 2 && window.starts_with("XY") &&
@@ -278,13 +278,14 @@ static void check_resolve_link(mount_client &remote) {
 }
 
 static void check_transfer(mount_client &remote) {
-    constexpr int size = 2 * 1024 * 1024;
+    constexpr int size = 4 * 1024 * 1024; // Two full reverse-pipe windows.
     str data(size, 'a'), buffer(size + 1, 0);
     for (int i = 0; i < size; i += 4096)
         data[i] = char(i / 4096);
     mount_client::file file{};
+    attrs updated{};
     if (remote.open("/bulk", file, O_CREAT | O_EXCL | O_RDWR, 0600) ||
-        file.write(0, data.data(), size) != size ||
+        file.write(0, data.data(), size, &updated) != size || updated.filesize != size ||
         file.read(0, buffer.data(), buffer.size()) != size ||
         !buffer.starts_with(data))
         throw std::runtime_error("incorrect full-window transfer");

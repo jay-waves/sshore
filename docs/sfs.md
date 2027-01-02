@@ -1,4 +1,4 @@
-# shoreFS v8
+# shoreFS v9
 
 The [client](../mount/mount_client.cpp) and [exporter](../mount/mount_server.cpp)
 use one private RPC stream per volume. Upgrade both workers together. There is no
@@ -32,7 +32,7 @@ Once mounted, MOUNTED announces the local path on the same stream.
 
 ## Serving requests
 
-The [v8 schema](../mount/sfs.hpp) defines typed aggregates and permitted replies.
+The [v9 schema](../mount/sfs.hpp) defines typed aggregates and permitted replies.
 Boost.PFR walks the same aggregate fields for sizing, encoding and decoding.
 The exporter builds its dispatch table at compile time from the argument types of
 [filesystem methods](../mount/sfs_session.hpp). Lifetime and stream operations run in the
@@ -111,7 +111,7 @@ cancellation before releasing the buffer.
 | Extensions | RESOLVE, MATCH, WATCH, MOUNTED |
 
 Frames use big-endian integers. A 32-bit remaining length precedes the byte opcode,
-nonzero 32-bit tag and payload. VERSION negotiates revision 8, a maximum frame size
+nonzero 32-bit tag and payload. VERSION negotiates revision 9, a maximum frame size
 between 512 KiB and 1 MiB, and feature bits for watches (1), Snappy (2) and leases (4).
 ATTACH returns the root qid, access mode, enabled features, host, platform, home and
 canonical root as distinct fields. A fixed export takes an empty attachment name and
@@ -200,7 +200,9 @@ RENAMEAT takes two directory fids, their names and a replacement flag. UNLINKAT
 distinguishes files from directories. MKDIR returns the created directory attributes.
 SETATTR always carries size, mode and times. Flags select the fields to apply. Each READDIR chunk contains a count followed
 by name and attribute records. Attributes contain size, mode, access time, modification
-time and qid. READ and WRITE carry a fid, offset and length or bytes.
+time and qid. WRITE ends with a one-byte flag after the block. Zero requests STATUS.
+One requests ATTRS from the same open handle after writing. WinFsp sets this flag only
+on the last block of the entire write, even when the transfer spans several batches.
 
 ## Scheduling and consistency
 
@@ -218,8 +220,8 @@ time and qid. READ and WRITE carry a fid, offset and length or bytes.
   A successful write alone makes no durability promise.
 - Treat a lost mutation reply as an unknown outcome. Never retry it automatically.
   Unlike [NFSv4.1 sessions](https://www.rfc-editor.org/rfc/rfc8881#section-2.10.6),
-  v8 has no persistent replay cache. Discard handles and cached state on disconnect.
-- Keep writable metadata uncached until invalidation is wired up. Do not infer EOF from
+  v9 has no persistent replay cache. Discard handles and cached state on disconnect.
+- Writable fid snapshots expire after 10 ms. Do not infer EOF from
   cached size alone. A directory listing is not an atomic snapshot.
 
 READ blocks (including those in OPENAT) and WRITE set bit 31 of the string length when compressed. The lower bits count

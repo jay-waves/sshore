@@ -133,9 +133,9 @@ inline request read_at(u64 handle, u64 offset, u32 length) {
     if (length > transfer_block) throw std::length_error("mount read too large");
     return msg::read{handle, {offset, length}};
 }
-inline request write_at(u64 handle, u64 offset, str_view data, bool compressed = false) {
+inline request write_at(u64 handle, u64 offset, str_view data, bool compressed = false, bool attributes = false) {
     if (data.size() > transfer_block) throw std::length_error("mount write too large");
-    return msg::write{handle, offset, {data, compressed}};
+    return msg::write{handle, offset, {data, compressed}, u8(attributes)};
 }
 
 } // namespace ssho::sfs

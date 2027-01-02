@@ -286,10 +286,12 @@ struct sfs_session {
         return {fids.file_for(request.handle), request.range, leases ? revision : 0, {}};
     }
 
-    void write(msg::write request) {
+    reply write(msg::write request) {
+        require(request.attributes <= 1);
         auto &item = *fids.file_for(request.handle);
         ++revision;
         item.f.write(request.offset, request.data.bytes);
+        return request.attributes ? reply(item.f.stat()) : status();
     }
 
     bool match(msg::match request) {

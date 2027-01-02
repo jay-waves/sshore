@@ -11,7 +11,7 @@
 
 ## 边界
 
-- shoreFS v8 两端同步升级。OPENAT 可带第一段 READ，SSH 和管道共用 tag 调度。
+- shoreFS v9 两端同步升级。OPENAT 可带首读，末段 WRITE 可带回属性，快照随 fid。
 - [Mount](mount.md#ownership) 中，关闭即解绑。磁盘读完放 Pin，回包发完还缓冲，撤销根等回包。
 - [Tunnel](tunnel.md#ownership) 中，流借用 mux。先停接收，再取消并收齐子任务，最后拆连接。
 - Pin 只管借用期。缓存按身份失效，WATCH 按订阅存活，二者都不延长文件寿命。

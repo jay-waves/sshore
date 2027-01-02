@@ -147,16 +147,13 @@ class metadata_cache {
     using nodes = std::list<node>;
     nodes recent;
     ankerl::unordered_dense::map<std::string_view, nodes::iterator> paths, directories;
-    ankerl::unordered_dense::map<inode_key, nodes::iterator> inodes;
     size_t bytes{}, count{};
 
     void erase(nodes::iterator item) {
         if (item->entries) {
             count -= item->entries->size();
             directories.erase(item->path);
-        } else if (item->key.first)
-            inodes.erase(item->key);
-        else
+        } else
             paths.erase(item->path);
         bytes -= item->bytes;
         recent.erase(item);
@@ -193,9 +190,7 @@ class metadata_cache {
             if (cost > byte_limit)
                 return;
             count += entries->size();
-        } else if (key.first)
-            forget(key);
-        else if (auto it = paths.find(path); it != paths.end())
+        } else if (auto it = paths.find(path); it != paths.end())
             erase(it->second);
 
         bytes += cost;
@@ -205,11 +200,9 @@ class metadata_cache {
             recent.splice(recent.end(), recent, item);
         if (entries)
             directories.emplace(item->path, item);
-        else if (key.first)
-            inodes.emplace(key, item);
         else
             paths.emplace(item->path, item);
-        while (paths.size() + inodes.size() > capacity || directories.size() > 128 ||
+        while (paths.size() > capacity || directories.size() > 128 ||
                count > entry_limit || bytes > byte_limit)
             erase(std::prev(recent.end()));
     }
@@ -251,22 +244,6 @@ class metadata_cache {
         insert(path, key, {}, std::move(items), now, speculative);
     }
 
-    const attrs *inode(inode_key key) {
-        auto item = lookup(inodes, key, steady_clock::now());
-        return item ? &*item->info : nullptr;
-    }
-
-    void remember_inode(inode_key key, attrs info, str_view watch = {}) {
-        // A shared inode reached through different parents must observe either WATCH.
-        if (auto it = inodes.find(key); it != inodes.end() && it->second->path != watch)
-            watch = {};
-        insert(watch, key, info, {}, steady_clock::now());
-    }
-
-    void forget(inode_key key) {
-        if (auto it = inodes.find(key); it != inodes.end())
-            erase(it->second);
-    }
 };
 // Only the caller holding session admission publishes or invalidates cached data.
 struct mount_cache {
@@ -289,7 +266,7 @@ struct mount_cache {
         if (!writable) return true;
         if (!version || version < read_version) return false;
         if (version != read_version) {
-            reads.clear();
+            invalidate_reads();
             read_version = version;
         }
         return steady_clock::now() < expiry;

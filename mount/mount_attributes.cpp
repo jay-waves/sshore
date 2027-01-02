@@ -27,12 +27,18 @@ int mount_client::stat(str_view path, attrs &info) {
     return 0;
 }
 
-int mount_client::file::stat(attrs &info) {
+void mount_client::file::remember(const attrs &info, u64 epoch) {
+    snapshot = info;
+    snapshot_epoch = epoch;
+    expires = steady_clock::now() + (impl->mounts.writable ? read_lease : std::chrono::seconds(1));
+}
+
+int mount_client::file::stat(attrs &info, bool fresh) {
     if (!handle) return -EBADF;
     auto guard = impl->queue.acquire();
     if (!impl->apply_changes()) return -EIO;
-    if (auto hit = impl->mounts.writable ? nullptr : impl->cache.metadata.inode(key())) {
-        info = *hit;
+    if (!fresh && snapshot_epoch == impl->cache.generation && steady_clock::now() < expires) {
+        info = snapshot;
         return 0;
     }
     auto subscription = impl->watches.prepare(watch_path);
@@ -42,7 +48,7 @@ int mount_client::file::stat(attrs &info) {
                         [&](u32, response &r) { value = describe(r); }, &guard);
     if (rc) return rc;
     if (!value || value->id.path != identity.path) return -EIO;
-    if (!impl->mounts.writable && epoch == impl->cache.generation) impl->cache.metadata.remember_inode(key(), *value, watch_path);
+    if (epoch == impl->cache.generation) remember(*value, epoch);
     info = *value;
     return 0;
 }
@@ -100,10 +106,10 @@ int mount_client::setattr(str_view path, attribute_update change, attrs *updated
 }
 
 int mount_client::file::setattr(attribute_update change, attrs *updated) {
-    return handle ? impl->update_attributes({handle, {}}, change, updated) : -EBADF;
+    return handle ? impl->update_attributes({handle, {}}, change, updated, this) : -EBADF;
 }
 
-int mount_client::state::update_attributes(address object, attribute_update change, attrs *updated) {
+int mount_client::state::update_attributes(address object, attribute_update change, attrs *updated, file *owner) {
     if (!mounts.writable) return -EROFS;
     if (change.shrink_only && (!change.size || change.atime || change.mtime || change.mode || change.read_only))
         return -EINVAL;
@@ -125,11 +131,15 @@ int mount_client::state::update_attributes(address object, attribute_update chan
         .atime = change.atime.value_or(0), .mtime = change.mtime.value_or(0)
     };
     opt<attrs> value;
+    const auto epoch = cache.generation;
     int rc = call(req, [&](u32, response &r) { value = describe(r); }, &guard);
+    const bool current = epoch == cache.generation;
     if (change.size) cache.invalidate_reads();
-    if (rc || !updated) return rc;
+    else ++cache.generation;
+    if (rc) return rc;
     if (!value) return -EIO;
-    *updated = *value;
+    if (owner && current) owner->remember(*value, cache.generation);
+    if (updated) *updated = *value;
     return 0;
 }
 } // namespace ssho
