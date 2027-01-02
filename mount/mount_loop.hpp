@@ -39,19 +39,12 @@ public:
         : context(ctx), pipes(ctx, input == mode::scopes, stop_pipe), guard_(ctx.get_executor()),
           runner_([&ctx] { ctx.run(); }) {}
 
-private:
     // Bound the entire exchange, including fragmented frames and writer admission.
     task<results<>> rpc_work(task<results<>> work, bool ssh) {
         if (pipes.closed()) co_return {errors::operation_canceled};
         auto [ec] = co_await csio::timeout(std::move(work), std::chrono::seconds(30));
         if (!ssh && ec == capy::cond::timeout) std::fputs("RPC stream timed out\n", stderr);
         co_return {ec};
-    }
-
-public:
-    void submit_rpc(auto make_work, bool ssh, auto complete) {
-        auto launch = capy::run_async(context.get_executor(), std::move(complete));
-        std::move(launch)(rpc_work(make_work(), ssh));
     }
 
     ~mount_loop() {
@@ -73,8 +66,10 @@ public:
     ~rpc();
     bool over_ssh() const;
     bool connected() const;
-    bool exchange(std::span<sfs::request>, std::function<void(u32, sfs::response)>,
-                  usize depth);
+    using receiver = std::function<void(u32, sfs::response)>;
+    // Await on the mount reactor. The caller owns the batch through completion.
+    task<results<>> exchange(std::span<sfs::request>, receiver, usize depth);
+    bool exchange_blocking(std::span<sfs::request>, receiver, usize depth);
     void listen();
     void retain(u32 tag, std::function<void(sfs::response)>);
 };

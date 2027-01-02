@@ -29,6 +29,22 @@ read_result decode_read(response &r, std::span<char> dst, bool leases) {
     if (end && r.number<u8>() != 1) throw std::runtime_error("invalid end marker");
     return {int(size), !size || end, version};
 }
+
+// The reactor only fills request-owned data. Cache publication needs the session lease.
+struct open_reply {
+    opt<attrs> info;
+    vec<char> bytes;
+    read_result block{};
+
+    void decode(response &r, u32 requested, bool leases) {
+        info = describe(r);
+        if (r.body.empty()) return;
+        if (!requested) throw std::runtime_error("unexpected OPENAT data");
+        bytes.resize(requested);
+        block = decode_read(r, bytes, leases);
+        bytes.resize(block.count);
+    }
+};
 } // namespace
 
 int mount_client::open(name entry, file &out, int flags, unsigned mode, attrs *opened, read_range first) {
@@ -49,23 +65,16 @@ int mount_client::open(name entry, file &out, int flags, unsigned mode, attrs *o
     if (flags & O_EXCL) access |= sfs::exclusive;
     if (flags & O_TRUNC) access |= sfs::truncate;
     if (flags & O_APPEND) access |= sfs::append;
-    opt<attrs> info;
-    if (access != sfs::read || !impl->mounts.leases) first = {};
+    const bool leases = impl->mounts.leases;
+    if (access != sfs::read || !leases) first = {};
     first.count = std::min(first.count, transfer_block);
     const auto expiry = steady_clock::now() + read_lease;
     msg::openat req{target.base, id, access, mode, target.path, first};
-    // The reader runs without the session lease. Only touch request-local data.
-    vec<char> bytes;
-    read_result block{};
+    open_reply result;
     int rc = impl->call(std::move(subscription), std::move(req), [&](u32, response &r) {
-        info = describe(r);
-        if (!r.body.empty()) {
-            if (!first.count) throw std::runtime_error("unexpected OPENAT data");
-            bytes.resize(first.count);
-            block = decode_read(r, bytes, impl->mounts.leases);
-            bytes.resize(block.count);
-        }
+        result.decode(r, first.count, leases);
     }, &guard);
+    auto &[info, bytes, block] = result;
     const bool current = epoch == impl->cache.generation;
     if (flags & (O_CREAT | O_TRUNC)) {
         if (auto edge = impl->cache.parent(ref)) impl->cache.forget(*edge);

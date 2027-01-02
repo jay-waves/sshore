@@ -133,12 +133,12 @@ TEST_CASE("windows-stdio: timers progress and lease closure cancels stalled RPC 
         auto [ec, n] = co_await loop.pipes.read_some({data.data(), data.size()});
         co_return {ec};
     };
-    loop.submit_rpc(transfer, false, [&](auto outcome) noexcept {
+    capy::run_async(context.get_executor(), [&](auto outcome) noexcept {
         if constexpr (std::is_same_v<decltype(outcome), std::exception_ptr>)
             result.set_exception(outcome);
         else
             result.set_value(std::get<0>(outcome));
-    });
+    })(loop.rpc_work(transfer(), false));
     auto pulse = [&]() -> task<void> {
         (void)co_await csio::delay(20ms);
         tick.set_value();

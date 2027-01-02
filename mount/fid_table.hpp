@@ -56,7 +56,7 @@ public:
         refs.insert_or_assign(id, binding{scope, std::move(object)});
     }
 
-    const file_pin &file_for(sfs::fid id) {
+    file_pin pin(sfs::fid id) {
         auto file = std::get_if<file_pin>(&find(id).object);
         require(file != nullptr, code::denied);
         return *file;

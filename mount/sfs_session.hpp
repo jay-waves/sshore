@@ -6,6 +6,7 @@
 #include <atomic>
 #include <cstring>
 #include <functional>
+#include <variant>
 
 namespace ssho::export_server {
 namespace msg = sfs::msg;
@@ -117,7 +118,7 @@ struct directory {
 };
 
 // Pin the file before submitting a read so CLUNK can remove the binding.
-struct read_job {
+class read_job {
     file_pin file;
     read_range range;
     u64 version; // Zero when the session did not negotiate leases.
@@ -143,7 +144,31 @@ struct read_job {
         hint.store(extent, std::memory_order_relaxed);
         if (offset + n >= extent) out.add(u8{1});
     }
+
+public:
+    read_job(file_pin pin, read_range requested, u64 revision, opt<fio::metadata> info = {})
+        : file(std::move(pin)), range{requested.offset, std::min(requested.count, transfer_block)},
+          version(revision), opened(std::move(info)) {}
+
+    read_job(read_job &&) = default;
+
+    reply finish(bool compress, str storage) && {
+        reply out(opened ? sfs::result::attrs : sfs::result::data, std::move(storage));
+        if (opened) out.add(*opened);
+        const auto start = out.data.size();
+        try {
+            append_to(out);
+            if (compress) out.compress(start);
+        } catch (const std::system_error &) {
+            if (!opened) throw;
+            // OPENAT already bound the fid. Keep attributes and omit the failed first read.
+            out.data.resize(start);
+        }
+        return out;
+    }
 };
+
+using open_result = std::variant<reply, read_job>;
 
 struct sfs_session {
     export_tree tree;
@@ -161,7 +186,7 @@ struct sfs_session {
         return fids.walk(request.base, request.newfid, request.path);
     }
 
-    read_job openat(msg::openat request) {
+    open_result openat(msg::openat request) {
         require(!tree.read_only || !request.needs_write(), code::denied);
         fids.check_new(request.newfid);
         const auto flags = request.flags;
@@ -184,8 +209,8 @@ struct sfs_session {
         const auto st = f.stat();
         auto file = std::make_shared<open_file>(std::move(f), std::move(claim), st.size);
         fids.bind(request.newfid, loc.scope, file);
-        if ((st.mode & 0170000) != 0100000) request.first = {};
-        return {std::move(file), request.first, leases ? revision : 0, st};
+        if (!request.first.count || (st.mode & 0170000) != 0100000) return reply(st);
+        return read_job(std::move(file), request.first, leases ? revision : 0, st);
     }
 
     arr<u64, 11> statfs(msg::statfs request) {
@@ -274,7 +299,8 @@ struct sfs_session {
         auto type = lock_type(request.type);
         require(type <= lock_type::unlock && request.start <= INT64_MAX &&
                 request.length <= u64(INT64_MAX) - request.start);
-        auto &file = fids.file_for(request.handle)->f;
+        auto pin = fids.pin(request.handle);
+        auto &file = pin->f;
         if (type != lock_type::unlock)
             require(file.can(type == lock_type::shared ? fio::access::read : fio::access::write), code::denied);
         reply out(sfs::result::locked);
@@ -283,15 +309,15 @@ struct sfs_session {
     }
 
     read_job read(msg::read request) {
-        return {fids.file_for(request.handle), request.range, leases ? revision : 0, {}};
+        return {fids.pin(request.handle), request.range, leases ? revision : 0};
     }
 
     reply write(msg::write request) {
         require(request.attributes <= 1);
-        auto &item = *fids.file_for(request.handle);
+        auto item = fids.pin(request.handle);
         ++revision;
-        item.f.write(request.offset, request.data.bytes);
-        return request.attributes ? reply(item.f.stat()) : status();
+        item->f.write(request.offset, request.data.bytes);
+        return request.attributes ? reply(item->f.stat()) : status();
     }
 
     bool match(msg::match request) {
@@ -300,7 +326,7 @@ struct sfs_session {
         return export_fs::match_sha256(loc.base, loc.name, request.digest);
     }
 
-    void fsync(msg::fsync request) { fids.file_for(request.handle)->f.sync(); }
+    void fsync(msg::fsync request) { fids.pin(request.handle)->f.sync(); }
 
     reply_stream readdir(msg::readdir request) {
         auto encode = [](reply &out, const directory_entry &entry) {

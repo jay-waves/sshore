@@ -68,24 +68,33 @@ void mount_loop::rpc::retain(u32 tag, std::function<void(sfs::response)> consume
     std::visit([&](auto &peer) { peer.retain(tag, std::move(consume)); }, link->peer);
 }
 
-bool mount_loop::rpc::exchange(std::span<sfs::request> batch,
-                               std::function<void(u32, sfs::response)> consume,
-                               usize depth) {
-    if (!connected()) return false;
-    const bool ssh = over_ssh();
-    auto work = [&] {
-        return std::visit([&](auto &peer) {
+task<results<>> mount_loop::rpc::exchange(std::span<sfs::request> batch, receiver consume,
+                                          usize depth) {
+    if (!connected()) co_return {errors::operation_canceled};
+    auto fail = [&] {
+        link->failed = true;
+        std::visit([](auto &peer) { peer.cancel(); }, link->peer);
+    };
+    try {
+        auto work = std::visit([&](auto &peer) {
             return peer.exchange(batch, std::move(consume), depth);
         }, link->peer);
-    };
+        auto [ec] = co_await link->loop.rpc_work(std::move(work), over_ssh());
+        if (ec) fail();
+        co_return {ec};
+    } catch (...) {
+        fail();
+        throw;
+    }
+}
+
+bool mount_loop::rpc::exchange_blocking(std::span<sfs::request> batch, receiver consume,
+                                       usize depth) {
+    if (!connected()) return false;
     std::binary_semaphore done{0};
-    link->loop.submit_rpc(work, ssh, [this, &done](auto result) noexcept {
-        if (operation_failed(result)) {
-            link->failed = true;
-            std::visit([](auto &peer) { peer.cancel(); }, link->peer);
-        }
+    capy::run_async(link->loop.context.get_executor(), [&done](auto) noexcept {
         done.release();
-    });
+    })(exchange(batch, std::move(consume), depth));
     done.acquire();
     return connected();
 }

@@ -35,8 +35,9 @@ Once mounted, MOUNTED announces the local path on the same stream.
 The [v9 schema](../mount/sfs.hpp) defines typed aggregates and permitted replies.
 Boost.PFR walks the same aggregate fields for sizing, encoding and decoding.
 The exporter builds its dispatch table at compile time from the argument types of
-[filesystem methods](../mount/sfs_session.hpp). Lifetime and stream operations run in the
-exporter loop. OPENAT reports a directory with STATUS 24 so WinFsp can use WALK when
+[filesystem methods](../mount/sfs_session.hpp). The exporter loop orders changes to session
+state and schedules filesystem work on the disk pool. OPENAT binds the fid before handing
+an optional first read to the same scheduler as READ. OPENAT reports a directory with STATUS 24 so WinFsp can use WALK when
 the caller accepts directories. Ordinary file opens need no preliminary GETATTR.
 The [export tree](../mount/export_tree.hpp) selects a grant and resolves names under its root.
 RENAMEAT requires both names to share a root. Virtual directories represent ancestors of grants.

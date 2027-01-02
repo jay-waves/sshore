@@ -122,24 +122,6 @@ struct rpc_server {
                       ec == std::errc::permission_denied ? code::denied : code::failure);
     }
 
-    static reply read_reply(const read_job &job, bool compress, str storage = {}) {
-        reply out(job.opened ? sfs::result::attrs : sfs::result::data, std::move(storage));
-        if (job.opened) {
-            out.add(*job.opened);
-            if (!job.range.count) return out;
-        }
-        const auto start = out.data.size();
-        try {
-            job.append_to(out);
-            if (compress) out.compress(start);
-        } catch (const std::system_error &e) {
-            if (!job.opened) return error_reply(e.code());
-            // OPENAT succeeded. Omit the failed first read and keep the fid usable.
-            out.data.resize(start);
-        }
-        return out;
-    }
-
     void unpack(sfs::block &block) {
         if (!block.compressed) {
             require(block.bytes.size() <= transfer_block);
@@ -200,7 +182,7 @@ struct rpc_server {
         co_return (this->*handler)(in);
     }
 
-    task<read_job> open(msg::openat request) {
+    task<open_result> open(msg::openat request) {
         co_return service.openat(request);
     }
 
@@ -308,9 +290,9 @@ struct rpc_server {
     capy::async_event progress;
 
     static task<reply> disk_frame(read_job &job, bool compress, str storage) {
-        auto out = read_reply(job, compress, std::move(storage));
-        job.file.reset();
-        co_return out;
+        // Destroy the pin on the worker, including on failure, before writer admission.
+        auto owned = std::move(job);
+        co_return respond([&] { return std::move(owned).finish(compress, std::move(storage)); });
     }
 
     static task<reply> disk_frame(reply_stream &stream, bool, str storage) {
@@ -351,7 +333,8 @@ struct rpc_server {
             });
     }
 
-    void submit(auto job, u32 id, sfs::op code) {
+    task<void> submit(auto job, u32 id, sfs::op code) {
+        if (busy == full) co_await drain(slots - 1);
         const auto index = std::countr_one(busy);
         launch(u32{1} << index)(bulk(std::move(job), buffers[index], id, code));
     }
@@ -467,22 +450,21 @@ struct rpc_server {
             opt<reply> result;
             try {
                 if (code == sfs::op::readdir) {
-                    if (busy == full) co_await drain(slots - 1);
                     auto stream = co_await capy::run(disk_executor())(list(in.decode<msg::readdir>()));
-                    submit(std::move(stream), id, code);
+                    co_await submit(std::move(stream), id, code);
                     continue;
                 }
-                if (code == sfs::op::read || code == sfs::op::openat) {
-                    auto job = code == sfs::op::read
-                        ? service.read(in.decode<msg::read>())
-                        : co_await capy::run(disk_executor())(open(in.decode<msg::openat>()));
-                    job.range.count = std::min(job.range.count, transfer_block);
-                    if (!job.opened || job.range.count) {
-                        if (busy == full) co_await drain(slots - 1);
-                        submit(std::move(job), id, code);
+                if (code == sfs::op::read) {
+                    co_await submit(service.read(in.decode<msg::read>()), id, code);
+                    continue;
+                }
+                if (code == sfs::op::openat) {
+                    auto opened = co_await capy::run(disk_executor())(open(in.decode<msg::openat>()));
+                    if (auto *job = std::get_if<read_job>(&opened)) {
+                        co_await submit(std::move(*job), id, code);
                         continue;
                     }
-                    result = read_reply(job, snappy);
+                    result = std::get<reply>(std::move(opened));
                 } else if (code == sfs::op::clunk) {
                     const auto close = in.decode<msg::clunk>();
                     if (busy && service.tree.roots.contains(close.handle)) co_await drain();

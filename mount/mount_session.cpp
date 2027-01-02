@@ -28,7 +28,8 @@ int mount_client::state::exchange(std::span<request> batch, const callback &cons
     };
     // The read budget bounds outstanding blocks, not the number of replies
     // that must complete together. Leave one global tag for foreground work.
-    const auto depth = batch.front().code() == op::read
+    // FLUSH and WATCH may precede the data requests.
+    const auto depth = batch.back().code() == op::read
         ? std::clamp<usize>(queue.budget(session_queue::direction::read) / transfer_block, 1, sfs::window - 1)
         : sfs::window;
     auto complete = [&] {
@@ -38,7 +39,7 @@ int mount_client::state::exchange(std::span<request> batch, const callback &cons
     if (owner) owner->unlock();
     bool ok;
     try {
-        ok = rpc.exchange(batch, receive, depth);
+        ok = rpc.exchange_blocking(batch, receive, depth);
     } catch (...) {
         complete();
         throw;
