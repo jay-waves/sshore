@@ -299,8 +299,8 @@ struct mount_cache {
     }
 
     void invalidate_reads() {
-        // Different handles and hard links may refer to the same file. Invalidate
-        // before sending, including when only part of a batch ultimately succeeds.
+        // Commit once at completion, including partial failure. Aliases share
+        // this epoch so an overlapping read cannot publish after the write.
         ++generation;
         reads.clear();
     }

@@ -16,7 +16,6 @@ int mount_client::open(name entry, file &out, int flags, unsigned mode, attrs *o
     auto target = *resolved;
     const auto scope = entry.dir ? entry.dir->scope : target.base;
     const auto parent = entry.dir ? str_view{} : mount_parent(entry.path);
-    if (flags & O_TRUNC) impl->cache.invalidate_reads();
     auto subscription = impl->watches.prepare(parent);
     const auto epoch = impl->cache.generation;
     u32 access = flags & O_RDWR ? sfs::read | sfs::write : flags & O_WRONLY ? sfs::write : sfs::read;
@@ -268,9 +267,8 @@ int mount_client::file::write(u64 offset, const char *data, size_t size) {
     size_t done = 0;
     while (done < size) {
         auto guard = impl->queue.acquire(true);
-        impl->cache.invalidate_reads();
         auto batch = io.window(offset + done, span(data + done, size - done), guard);
-        impl->cache.invalidate_reads();
+        if (batch.count < 0 || done + batch.count == size) impl->cache.invalidate_reads();
         if (batch.count < 0)
             return batch.count;
         impl->queue.completed(session_queue::direction::write, batch.count);
@@ -296,15 +294,17 @@ int mount_client::file::read(u64 offset, char *out, size_t size) {
     state::transfer io{*impl, handle};
     size_t done = 0;
     const auto expiry = steady_clock::now() + read_lease;
-    bool granted = !impl->mounts.writable;
+    const bool leased = impl->mounts.leases && requested <= read_limit;
+    u64 grant{};
     while (size) {
         const auto [n, eof, version] = io.window(offset + done, span(dst + done, size), guard);
         if (n <= 0) {
             if (!done) return n;
             break;
         }
-        if (impl->mounts.leases && epoch == impl->cache.generation && requested <= read_limit)
-            granted = impl->cache.accept_grant(version) && steady_clock::now() < expiry;
+        // A short read may need another RPC. All fragments must share one grant.
+        if (!done) grant = version;
+        else if (grant != version) grant = 0;
         if (size > 4096)
             impl->queue.completed(session_queue::direction::read, n);
         done += n;
@@ -314,16 +314,19 @@ int mount_client::file::read(u64 offset, char *out, size_t size) {
         guard.unlock();
         guard = impl->queue.acquire(size > 4096);
     }
+    const bool current = epoch == impl->cache.generation;
+    const bool granted = leased && current && impl->cache.accept_grant(grant) && steady_clock::now() < expiry;
+    const bool publish = done >= 4096 && current && (!impl->mounts.writable || granted);
     if (!ahead.empty()) {
         const auto delivered = std::min(done, requested);
         std::copy_n(dst, delivered, out);
-        if (granted && epoch == impl->cache.generation && done >= 4096) {
+        if (publish) {
             ahead.resize(done);
             impl->cache.reads.publish(handle, offset, std::move(ahead), impl->mounts.writable ? opt<size_t>(delivered) : std::nullopt, expiry);
         }
         return static_cast<int>(delivered);
     }
-    if (granted && done >= 4096 && epoch == impl->cache.generation) {
+    if (publish) {
         if (impl->mounts.writable) impl->cache.reads.observe(handle, offset, done);
         else impl->cache.reads.remember(handle, offset, {out, done});
     }

@@ -35,7 +35,7 @@ class fid_table {
         const selected_root *scope;
         std::variant<node, file_pin> object;
     };
-    // Only the executor holds pins. Disk workers borrow from their slot.
+    // Only the executor holds pins. Disk workers borrow from the READ coroutine.
     hash_map<sfs::fid, binding> refs;
 
     binding &find(sfs::fid id) {

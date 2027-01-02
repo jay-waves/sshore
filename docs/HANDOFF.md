@@ -11,7 +11,7 @@
 
 ## 边界
 
-- [Mount](mount.md#ownership) 中，fid 表和在途读各持一个 Pin。关闭解绑，撤销根等待读完。
+- [Mount](mount.md#ownership) 中，关闭即解绑。磁盘读完放 Pin，回包发完还缓冲，撤销根等回包。
 - [Tunnel](tunnel.md#ownership) 中，流借用 mux。先停接收，再取消并收齐子任务，最后拆连接。
 - Pin 只管借用期。缓存按身份失效，WATCH 按订阅存活，二者都不延长文件寿命。
 - 临时内存随请求走。大块缓冲按并发上限复用。引入 Arena 前先量分配和峰值驻留。

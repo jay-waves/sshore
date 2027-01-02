@@ -211,7 +211,7 @@ time and qid. READ and WRITE carry a fid, offset and length or bytes.
 - Pipeline up to 64 requests of 256 KiB per batch (16 MiB). Reverse pipes cap batches
   at eight requests to bound outstanding replies. Match replies by ID, including
   out-of-order reads. File CLUNK and the release in OPENAT remove the binding immediately.
-  A pending bulk read keeps its original handle until reply completion. In that case
+  A bulk read keeps its original handle until disk work finishes. In that case
   CLUNK cannot report a later native close error. Mutations can overlap reads.
   A successful write alone makes no durability promise.
 - Treat a lost mutation reply as an unknown outcome. Never retry it automatically.

@@ -128,7 +128,6 @@ int mount_client::state::update_attributes(address object, attribute_update chan
         .atime = change.atime.value_or(0), .mtime = change.mtime.value_or(0)
     };
     opt<attrs> value;
-    if (change.size) cache.invalidate_reads();
     int rc = call(req, [&](u32, response &r) { value = describe(r); }, &guard);
     if (change.size) cache.invalidate_reads();
     if (rc || !updated) return rc;

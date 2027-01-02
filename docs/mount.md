@@ -27,7 +27,7 @@ pool is an adapter exception that explicitly shares open handles among callers.
 
 Workers and retained callbacks borrow session state. Stop workers, cancel and join
 the listener, then destroy subscription and cache state. Keep the loop alive until then.
-On the exporter, retire disk borrows before removing their fid or attachment.
+On the exporter, CLUNK drops the binding. Root revocation waits for outstanding replies.
 
 ### Buffer lifetime
 
@@ -35,15 +35,16 @@ On the exporter, retire disk borrows before removing their fid or attachment.
   with a separate lifetime. A request arena cannot own its dirty flag.
 - Each [file operation](../mount/mount_file.cpp) reuses its request vector and compression
   scratch space across transfer windows. Their capacity is released when the call ends.
-- The fid table and each bulk read slot share the opened file through a `file_pin`.
-  The disk worker borrows from the slot. Completion releases the pin on the executor
-  and leaves the reply buffer available for reuse. Rebinding the number cannot retarget a read.
+- The fid table and each bulk READ coroutine share the opened file through a `file_pin`.
+  The coroutine releases its pin when disk work finishes. Only the reply buffer stays
+  reserved through output. Rebinding the number cannot retarget a read.
 - Read windows track consumption per fid. Read-only inode attributes use attachment
   and qid.path. Closing a fid leaves shared attributes intact. Directory snapshots
   can outlive LRU eviction. These caches have
   different invalidation rules and must not share a single eviction counter.
-- The client invalidates read windows before and after a write or size change. A read
-  that overlaps the change may return its bytes, but cannot republish an older window.
+- A write or size change invalidates read windows once on completion, including partial
+  failure. Overlapping reads may return old bytes. Only the current epoch can publish,
+  and all fragments of a leased read must carry the same nonzero revision.
 
 ## Path selection and startup
 

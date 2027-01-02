@@ -262,22 +262,21 @@ struct rpc_server {
     static constexpr usize slots = (2 << 20) / transfer_block;
     opt<capy::thread_pool> disk;
     capy::async_mutex bulk_writer;
-    struct read_slot {
-        file_pin file;
-        str buffer;
-    };
-    arr<read_slot, slots> reads{};
-    usize active{};
+    static_assert(slots > 0 && slots <= 32);
+    static constexpr u32 full = ~u32{} >> (32 - slots);
+    arr<str, slots> buffers{};
+    u32 busy{}; // One bit per reply buffer, owned by the executor.
     capy::async_event progress;
 
     task<reply> disk_read(open_file &file, msg::read request, u64 version, str storage) {
         co_return read_reply(file, request, version, std::move(storage));
     }
 
-    task<void> bulk(read_slot &slot, msg::read request, u32 id) {
+    task<void> bulk(file_pin file, str &buffer, msg::read request, u32 id) {
         // Stamp the grant on the session executor before a concurrent writer advances it.
-        auto work = disk_read(*slot.file, request, service.revision, std::move(slot.buffer));
+        auto work = disk_read(*file, request, service.revision, std::move(buffer));
         auto out = co_await capy::run(disk->get_executor())(std::move(work));
+        file.reset(); // Only the reply bytes cross the network wait.
         // At most one bulk writer can queue at the shared output. A lookup
         // or notification can then pass the rest of a completed read batch.
         auto [ec] = co_await bulk_writer.lock();
@@ -285,26 +284,25 @@ struct rpc_server {
         std::lock_guard lock(bulk_writer, std::adopt_lock);
         co_await link.write(out.frame(id));
         SSHO_PROBE(end, exporter, sfs::op::read, id, out.data.size());
-        if (out.type() == u8(sfs::result::data)) slot.buffer = std::move(out.data);
+        if (out.type() == u8(sfs::result::data)) buffer = std::move(out.data);
     }
 
     // A bulk completion frees one slot. Other tasks own the session lifetime.
-    void launch(task<void> work, read_slot *slot = nullptr) {
-        if (slot) ++active;
+    void launch(task<void> work, u32 slot = 0) {
+        busy |= slot;
         capy::run_async(link.context.get_executor(), stop.get_token(),
             [this, slot](std::exception_ptr error = {}) noexcept {
                 if (error && !stop.stop_requested()) failure_reason = error;
                 if (!slot || error) stop.request_stop();
                 if (slot) {
-                    slot->file.reset();
-                    --active;
+                    busy &= ~slot;
                     progress.set();
                 }
             })(std::move(work));
     }
 
     task<void> drain(usize limit = 0) {
-        while (active > limit) {
+        while (usize(std::popcount(busy)) > limit) {
             progress.clear();
             auto [ec] = co_await progress.wait();
             if (ec) throw std::system_error(ec);
@@ -417,17 +415,17 @@ struct rpc_server {
                 if (code == sfs::op::read) {
                     auto request = in.decode<msg::read>();
                     if (request.length > 4096) {
-                        if (active == slots) co_await drain(slots - 1);
+                        if (busy == full) co_await drain(slots - 1);
                         if (!disk) disk.emplace(std::clamp<unsigned>(std::thread::hardware_concurrency(), 2, slots));
-                        auto &slot = *std::ranges::find(reads, file_pin{}, &read_slot::file);
-                        slot.file = service.fids.file_for(request.handle);
-                        launch(bulk(slot, request, id), &slot);
+                        const auto index = std::countr_one(busy);
+                        launch(bulk(service.fids.file_for(request.handle), buffers[index], request, id),
+                               u32{1} << index);
                         continue;
                     }
                     result = read_reply(*service.fids.file_for(request.handle), request, service.revision);
                 } else if (code == sfs::op::clunk) {
                     const auto close = in.decode<msg::clunk>();
-                    if (active && service.tree.roots.contains(close.handle)) co_await drain();
+                    if (busy && service.tree.roots.contains(close.handle)) co_await drain();
                     result = respond([&] {
                         service.fids.clunk(close.handle);
                         return status();
@@ -450,7 +448,7 @@ struct rpc_server {
                 streams.at(id)->acknowledged.set();
             SSHO_PROBE(end, exporter, op, id, sent);
         }
-        if (active) co_await drain();
+        if (busy) co_await drain();
     }
 
     task<void> supervise() {

@@ -31,10 +31,19 @@ int mount_client::state::exchange(std::span<request> batch, const callback &cons
     const auto depth = batch.front().code() == op::read
         ? std::clamp<usize>(queue.budget(session_queue::direction::read) / transfer_block, 1, sfs::window - 1)
         : sfs::window;
+    auto complete = [&] {
+        if (owner) owner->lock();
+        if (pending) watches.finish(*pending);
+    };
     if (owner) owner->unlock();
-    const bool ok = rpc.exchange(batch, receive, depth);
-    if (owner) owner->lock();
-    if (pending) watches.finish(*pending);
+    bool ok;
+    try {
+        ok = rpc.exchange(batch, receive, depth);
+    } catch (...) {
+        complete();
+        throw;
+    }
+    complete();
     return ok && apply_changes() ? 0 : -EIO;
 }
 
@@ -105,9 +114,8 @@ void subscriptions::acknowledge(opening &pending, mount_loop::rpc &rpc, u32 tag,
         if (!status(r)) throw std::runtime_error("missing subscription tag");
         return;
     }
-    pending.tag = tag;
-    pending.dirty = std::make_shared<std::atomic_bool>(false);
-    rpc.retain(tag, [this, dirty = pending.dirty](response frame) {
+    auto dirty = std::make_shared<std::atomic_bool>(false);
+    rpc.retain(tag, [this, dirty](response frame) {
         if (frame.kind == sfs::result::end) return frame.finish();
         if (frame.kind == sfs::result::status) {
             if (!status(frame)) throw std::runtime_error("missing stream error");
@@ -121,6 +129,8 @@ void subscriptions::acknowledge(opening &pending, mount_loop::rpc &rpc, u32 tag,
         frame.finish();
         changed = true;
     });
+    pending.dirty = std::move(dirty);
+    pending.tag = tag;
 }
 
 void subscriptions::finish(opening &pending) {
